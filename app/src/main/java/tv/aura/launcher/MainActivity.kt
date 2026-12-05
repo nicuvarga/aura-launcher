@@ -26,6 +26,7 @@ import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -43,7 +44,8 @@ class AppEntry(
     val intent: Intent,
     val art: Drawable?,
     val isBanner: Boolean,
-    val synthetic: Boolean = false
+    val synthetic: Boolean = false,
+    var glyph: android.graphics.Bitmap? = null
 )
 
 sealed class Item
@@ -234,6 +236,19 @@ class MainActivity : Activity() {
         map[ALARM_ID] = AppEntry(
             ALARM_ID, "Alarmă", Intent(), getDrawable(android.R.drawable.ic_lock_idle_alarm), false, true
         )
+        for (e in map.values) {
+            val icon: Drawable? = if (e.synthetic) e.art else try {
+                pm.getApplicationIcon(e.pkg)
+            } catch (ex: Exception) {
+                null
+            }
+            val banner = if (e.isBanner) e.art else null
+            e.glyph = try {
+                GlassIcons.glyph(banner, icon)
+            } catch (t: Throwable) {
+                null
+            } ?: GlassIcons.textGlyph(e.label)
+        }
         return map.values.toList()
     }
 
@@ -490,11 +505,10 @@ class MainActivity : Activity() {
                 }
             }
             art.clipToOutline = true
-
-            val ring = GradientDrawable()
-            ring.cornerRadius = radius
-            ring.setColor(Color.TRANSPARENT)
-            ring.setStroke(dp(2), Color.argb(235, 255, 255, 255))
+            val glass = GlassTileDrawable(radius, resources.displayMetrics.density)
+            art.background = glass
+            art.scaleType = ImageView.ScaleType.FIT_CENTER
+            art.setPadding((cardW * 0.17f).toInt(), (cardH * 0.24f).toInt(), (cardW * 0.17f).toInt(), (cardH * 0.24f).toInt())
 
             val label = TextView(ctx)
             label.textSize = 12f
@@ -522,12 +536,39 @@ class MainActivity : Activity() {
             box.setOnFocusChangeListener { _, has ->
                 val s = if (has) 1.13f else 1f
                 box.translationZ = if (has) 1f else 0f
-                art.foreground = if (has) ring else null
+                (art.tag as? android.animation.Animator)?.cancel()
+                val glassAnim = android.animation.ValueAnimator.ofFloat(glass.focus, if (has) 1f else 0f)
+                glassAnim.duration = 220
+                glassAnim.interpolator = PathInterpolator(0.23f, 1f, 0.32f, 1f)
+                glassAnim.addUpdateListener { glass.focus = it.animatedValue as Float }
+                if (has) {
+                    // raza de lumina traverseaza sticla o singura data, dupa ce placa s-a ridicat
+                    val sheenAnim = android.animation.ValueAnimator.ofFloat(0f, 1f)
+                    sheenAnim.duration = 750
+                    sheenAnim.startDelay = 90
+                    sheenAnim.interpolator = PathInterpolator(0.45f, 0f, 0.2f, 1f)
+                    sheenAnim.addUpdateListener { glass.sheen = it.animatedValue as Float }
+                    sheenAnim.addListener(object : android.animation.AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(a: android.animation.Animator) {
+                            glass.sheen = -1f
+                        }
+                    })
+                    val set = android.animation.AnimatorSet()
+                    set.playTogether(glassAnim, sheenAnim)
+                    set.start()
+                    art.tag = set
+                } else {
+                    glass.sheen = -1f
+                    glassAnim.start()
+                    art.tag = glassAnim
+                }
                 art.animate()
                     .scaleX(s).scaleY(s)
                     .translationZ(if (has) dp(18).toFloat() else 0f)
-                    .setDuration(230)
-                    .setInterpolator(if (has) OvershootInterpolator(1.6f) else DecelerateInterpolator())
+                    .setDuration(if (has) 260 else 200)
+                    .setInterpolator(
+                        if (has) PathInterpolator(0.25f, 1.25f, 0.4f, 1f) else PathInterpolator(0.23f, 1f, 0.32f, 1f)
+                    )
                     .start()
                 label.animate()
                     .alpha(if (has) 1f else 0f)
@@ -579,24 +620,19 @@ class MainActivity : Activity() {
             if (item !is AppItem || holder !is AppVH) return
             val app = item.app
             holder.label.text = app.label
-            if (app.isBanner) {
-                holder.art.scaleType = ImageView.ScaleType.CENTER_CROP
-                holder.art.setPadding(0, 0, 0, 0)
-                holder.art.background = null
-            } else {
-                val pad = cardH / 5
-                holder.art.scaleType = ImageView.ScaleType.FIT_CENTER
-                holder.art.setPadding(pad, pad, pad, pad)
-                holder.art.background = tileBackground(app.pkg)
-            }
-            holder.art.setImageDrawable(app.art)
+            val g = app.glyph
+            if (g != null) holder.art.setImageBitmap(g) else holder.art.setImageDrawable(app.art)
             if (!holder.rootView.isFocused) {
                 holder.art.animate().cancel()
                 holder.label.animate().cancel()
                 holder.art.scaleX = 1f
                 holder.art.scaleY = 1f
                 holder.art.translationZ = 0f
-                holder.art.foreground = null
+                (holder.art.tag as? android.animation.Animator)?.cancel()
+                (holder.art.background as? GlassTileDrawable)?.let {
+                    it.focus = 0f
+                    it.sheen = -1f
+                }
                 holder.label.alpha = 0f
                 holder.label.translationY = 0f
                 holder.rootView.translationZ = 0f
@@ -606,9 +642,9 @@ class MainActivity : Activity() {
 
     /** Panou de "sticla" translucid desenat in spatele randului de favorite (dock). */
     inner class GlassDockDecoration : RecyclerView.ItemDecoration() {
-        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(38, 255, 255, 255) }
+        private val base = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(46, 8, 10, 18) }
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
         private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(60, 255, 255, 255)
             style = Paint.Style.STROKE
             strokeWidth = dp(1).toFloat()
         }
@@ -642,6 +678,16 @@ class MainActivity : Activity() {
                 bottom + dp(8)
             )
             val rad = dp(26).toFloat()
+            fill.shader = android.graphics.LinearGradient(
+                0f, r.top, 0f, r.bottom,
+                Color.argb(40, 255, 255, 255), Color.argb(10, 255, 255, 255), android.graphics.Shader.TileMode.CLAMP
+            )
+            stroke.shader = android.graphics.LinearGradient(
+                0f, r.top, 0f, r.bottom,
+                intArrayOf(Color.argb(130, 255, 255, 255), Color.argb(25, 255, 255, 255), Color.argb(70, 255, 255, 255)),
+                floatArrayOf(0f, 0.55f, 1f), android.graphics.Shader.TileMode.CLAMP
+            )
+            c.drawRoundRect(r, rad, rad, base)
             c.drawRoundRect(r, rad, rad, fill)
             c.drawRoundRect(r, rad, rad, stroke)
         }
