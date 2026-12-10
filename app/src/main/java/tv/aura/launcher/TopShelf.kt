@@ -37,7 +37,7 @@ class ShelfItem(
     val logo: String?,
     val open: Intent,
     val meta: String = "",
-    val description: String = ""
+    var description: String = ""
 )
 
 /**
@@ -99,7 +99,7 @@ object ShelfProviders {
                 m.optString("releaseInfo").takeIf { it.isNotEmpty() }?.let { bits.add(it) }
                 m.optString("imdbRating").takeIf { it.isNotEmpty() }?.let { bits.add("IMDb $it") }
                 m.optJSONArray("genres")?.let { g ->
-                    val gs = (0 until minOf(g.length(), 3)).map { g.optString(it) }.filter { it.isNotEmpty() }
+                    val gs = (0 until minOf(g.length(), 3)).map { genreRo(g.optString(it)) }.filter { it.isNotEmpty() }
                     if (gs.isNotEmpty()) bits.add(gs.joinToString(", "))
                 }
                 bits.add(if (type == "movie") "Film" else "Serial")
@@ -114,7 +114,60 @@ object ShelfProviders {
             if (i < movies.size) mixed.add(movies[i])
             if (i < series.size) mixed.add(series[i])
         }
+        translateAll(mixed)
         return mixed
+    }
+
+    private val genres = mapOf(
+        "action" to "Acțiune", "adventure" to "Aventură", "animation" to "Animație", "comedy" to "Comedie",
+        "crime" to "Crimă", "documentary" to "Documentar", "drama" to "Dramă", "family" to "Familie",
+        "fantasy" to "Fantezie", "history" to "Istoric", "horror" to "Horror", "music" to "Muzică",
+        "musical" to "Musical", "mystery" to "Mister", "romance" to "Romantic", "science fiction" to "SF",
+        "sci-fi" to "SF", "thriller" to "Thriller", "war" to "Război", "western" to "Western",
+        "biography" to "Biografic", "sport" to "Sport", "reality-tv" to "Reality", "talk-show" to "Talk-show",
+        "game-show" to "Concurs", "news" to "Știri", "short" to "Scurtmetraj", "film-noir" to "Film noir"
+    )
+
+    private fun genreRo(g: String): String = genres[g.trim().lowercase()] ?: g
+
+    /** Traduce descrierile in romana, in paralel; daca traducerea nu merge, ramane textul original. */
+    private fun translateAll(items: List<ShelfItem>) {
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+        try {
+            val jobs = items.filter { it.description.isNotBlank() }.map { item ->
+                pool.submit {
+                    val ro = translateRo(item.description)
+                    if (!ro.isNullOrBlank()) item.description = ro
+                }
+            }
+            for (j in jobs) {
+                try {
+                    j.get(10, java.util.concurrent.TimeUnit.SECONDS)
+                } catch (e: Exception) {
+                }
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    private val translated = HashMap<String, String>()
+
+    private fun translateRo(text: String): String? {
+        synchronized(translated) { translated[text]?.let { return it } }
+        return try {
+            val q = java.net.URLEncoder.encode(text, "UTF-8")
+            val body = get("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ro&dt=t&q=$q")
+            // raspuns: [[["fragment tradus","original",...],["...","..."]], ...]
+            val parts = org.json.JSONArray(body).getJSONArray(0)
+            val sb = StringBuilder()
+            for (i in 0 until parts.length()) sb.append(parts.getJSONArray(i).optString(0))
+            val out = sb.toString().trim()
+            if (out.isNotEmpty()) synchronized(translated) { translated[text] = out }
+            out
+        } catch (e: Exception) {
+            null
+        }
     }
 }
 
