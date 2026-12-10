@@ -53,13 +53,38 @@ object ShelfProviders {
     private val cache = HashMap<String, Pair<Long, List<ShelfItem>>>()
     private const val TTL = 30 * 60_000L
 
-    fun supports(pkg: String): Boolean = pkg.contains("stremio", ignoreCase = true)
+    private val labels = HashMap<String, String>()
+
+    fun supports(pkg: String): Boolean = kindOf(pkg) != null
+
+    /** Eticheta randului pentru aplicatie (ex. „POPULARE ACUM"). */
+    fun label(pkg: String): String = labels[pkg] ?: "POPULARE ACUM"
+
+    private fun kindOf(pkg: String): String? = when {
+        pkg.contains("stremio", true) -> "stremio"
+        pkg == "com.plexapp.android" -> "plex"
+        pkg.contains("smarttube", true) || pkg == "com.google.android.youtube.tv" -> "youtube"
+        pkg.startsWith("com.mxtech.videoplayer") -> "local"
+        pkg == "com.netflix.ninja" -> "tmdb:8"
+        pkg == "com.disney.disneyplus" -> "tmdb:337"
+        pkg.startsWith("com.amazon.amazonvideo.livingroom") -> "tmdb:119"
+        pkg.contains("hbo", true) || pkg == "com.wbd.stream" -> "tmdb:1899"
+        pkg.contains("skyshowtime", true) -> "tmdb:1773"
+        pkg == "com.apple.atve.androidtv.appletv" -> "tmdb:350"
+        else -> null
+    }
 
     /** Ruleaza pe un fir de fundal. */
     fun load(ctx: Context, pkg: String): List<ShelfItem> {
         cache[pkg]?.let { if (System.currentTimeMillis() - it.first < TTL) return it.second }
+        val kind = kindOf(pkg)
         val items = when {
-            pkg.contains("stremio", ignoreCase = true) -> stremio(ctx, pkg)
+            kind == "stremio" -> stremio(ctx, pkg).also { labels[pkg] = "POPULARE ACUM" }
+            kind == "plex" -> plex(ctx, pkg)
+            kind == "youtube" -> youtube(ctx, pkg).also { labels[pkg] = "ÎN TENDINȚE PE YOUTUBE" }
+            kind == "local" -> localVideos(ctx, pkg).also { labels[pkg] = "VIDEOCLIPURI RECENTE" }
+            kind != null && kind.startsWith("tmdb:") ->
+                tmdbProvider(ctx, pkg, kind.removePrefix("tmdb:")).also { labels[pkg] = "POPULARE ÎN ROMÂNIA" }
             else -> emptyList()
         }
         if (items.isNotEmpty()) cache[pkg] = Pair(System.currentTimeMillis(), items)
@@ -193,6 +218,182 @@ object ShelfProviders {
         null
     }
 
+    private fun launchIntent(ctx: Context, pkg: String): Intent? =
+        (ctx.packageManager.getLeanbackLaunchIntentForPackage(pkg) ?: ctx.packageManager.getLaunchIntentForPackage(pkg))
+            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    // ---------- TMDB: titluri populare (pe o platforma, in Romania) ----------
+
+    private var tmdbGenres: Map<Int, String>? = null
+
+    private fun tmdbGenreNames(key: String): Map<Int, String> {
+        tmdbGenres?.let { return it }
+        val m = HashMap<Int, String>()
+        for (t in listOf("movie", "tv")) {
+            try {
+                val arr = JSONObject(get("https://api.themoviedb.org/3/genre/$t/list?api_key=$key&language=ro-RO")).optJSONArray("genres")
+                if (arr != null) for (i in 0 until arr.length()) {
+                    val g = arr.getJSONObject(i)
+                    m[g.optInt("id")] = g.optString("name").replaceFirstChar { it.uppercase() }
+                }
+            } catch (e: Exception) {
+            }
+        }
+        if (m.isNotEmpty()) tmdbGenres = m
+        return m
+    }
+
+    private fun tmdbItems(key: String, url: String, open: Intent, forceType: String?): List<ShelfItem> {
+        val res = JSONObject(get(url)).optJSONArray("results") ?: return emptyList()
+        val gn = tmdbGenreNames(key)
+        val out = ArrayList<ShelfItem>()
+        for (i in 0 until minOf(res.length(), 12)) {
+            val o = res.optJSONObject(i) ?: continue
+            val type = forceType ?: o.optString("media_type")
+            if (type != "movie" && type != "tv") continue
+            val title = o.optString("title").ifEmpty { o.optString("name") }
+            val bd = o.optString("backdrop_path").takeIf { it.startsWith("/") } ?: continue
+            if (title.isEmpty()) continue
+            val bits = ArrayList<String>()
+            o.optString("release_date").ifEmpty { o.optString("first_air_date") }.take(4).takeIf { it.isNotEmpty() }?.let { bits.add(it) }
+            o.optDouble("vote_average", 0.0).takeIf { it > 0 }?.let { bits.add("★ " + String.format("%.1f", it)) }
+            o.optJSONArray("genre_ids")?.let { g ->
+                val names = (0 until minOf(g.length(), 3)).mapNotNull { gn[g.optInt(it)] }
+                if (names.isNotEmpty()) bits.add(names.joinToString(", "))
+            }
+            bits.add(if (type == "movie") "Film" else "Serial")
+            val it = ShelfItem(
+                title, "https://image.tmdb.org/t/p/w1280$bd", null, open,
+                bits.joinToString("  ·  "), o.optString("overview").trim()
+            )
+            it.hero = "https://image.tmdb.org/t/p/original$bd"
+            out.add(it)
+        }
+        return out
+    }
+
+    private fun interleave(a: List<ShelfItem>, b: List<ShelfItem>): List<ShelfItem> {
+        val out = ArrayList<ShelfItem>()
+        for (i in 0 until maxOf(a.size, b.size)) {
+            if (i < a.size) out.add(a[i])
+            if (i < b.size) out.add(b[i])
+        }
+        return out
+    }
+
+    private fun tmdbProvider(ctx: Context, pkg: String, provider: String): List<ShelfItem> {
+        val key = tmdbKey(ctx) ?: return emptyList()
+        val open = launchIntent(ctx, pkg) ?: return emptyList()
+        val base = "https://api.themoviedb.org/3/discover/%s?api_key=$key&language=ro-RO&watch_region=RO" +
+            "&with_watch_providers=$provider&sort_by=popularity.desc"
+        val movies = try { tmdbItems(key, String.format(base, "movie"), open, "movie") } catch (e: Exception) { emptyList() }
+        val tv = try { tmdbItems(key, String.format(base, "tv"), open, "tv") } catch (e: Exception) { emptyList() }
+        val list = interleave(movies, tv)
+        return list
+    }
+
+    /** Plex: titlurile gratuite pe Plex in Romania; daca nu sunt destule, tendintele saptamanii. */
+    private fun plex(ctx: Context, pkg: String): List<ShelfItem> {
+        val free = tmdbProvider(ctx, pkg, "538")
+        if (free.size >= 6) {
+            labels[pkg] = "GRATUIT PE PLEX"
+            return free
+        }
+        val key = tmdbKey(ctx) ?: return emptyList()
+        val open = launchIntent(ctx, pkg) ?: return emptyList()
+        labels[pkg] = "ÎN TENDINȚE SĂPTĂMÂNA ACEASTA"
+        val list = try {
+            tmdbItems(key, "https://api.themoviedb.org/3/trending/all/week?api_key=$key&language=ro-RO", open, null)
+        } catch (e: Exception) {
+            emptyList()
+        }
+        return list
+    }
+
+    // ---------- YouTube (SmartTube): tendinte in Romania, prin instante publice Invidious ----------
+
+    private val invidious = listOf("https://inv.nadeko.net", "https://invidious.nerdvpn.de", "https://yewtu.be")
+
+    private fun youtube(ctx: Context, pkg: String): List<ShelfItem> {
+        val fallback = launchIntent(ctx, pkg) ?: return emptyList()
+        for (host in invidious) {
+            try {
+                val arr = org.json.JSONArray(get("$host/api/v1/trending?region=RO"))
+                val out = ArrayList<ShelfItem>()
+                for (i in 0 until minOf(arr.length(), 24)) {
+                    val v = arr.optJSONObject(i) ?: continue
+                    val id = v.optString("videoId")
+                    val title = v.optString("title")
+                    if (id.isEmpty() || title.isEmpty()) continue
+                    val watch = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$id"))
+                        .setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    val open = if (watch.resolveActivity(ctx.packageManager) != null) watch else fallback
+                    val bits = ArrayList<String>()
+                    v.optString("author").takeIf { it.isNotEmpty() }?.let { bits.add(it) }
+                    v.optLong("viewCount", 0).takeIf { it > 0 }?.let { bits.add(views(it)) }
+                    v.optString("publishedText").takeIf { it.isNotEmpty() }?.let { bits.add(it) }
+                    val item = ShelfItem(
+                        title, "https://i.ytimg.com/vi/$id/hqdefault.jpg", null, open,
+                        bits.joinToString("  ·  "), ""
+                    )
+                    item.hero = "https://i.ytimg.com/vi/$id/maxresdefault.jpg"
+                    out.add(item)
+                }
+                if (out.isNotEmpty()) return out
+            } catch (e: Exception) {
+            }
+        }
+        return emptyList()
+    }
+
+    private fun views(n: Long): String = when {
+        n >= 1_000_000 -> String.format("%.1f mil. vizionări", n / 1_000_000.0)
+        n >= 1_000 -> "${n / 1_000} mii vizionări"
+        else -> "$n vizionări"
+    }
+
+    // ---------- MX Player: videoclipurile tale recente de pe Shield ----------
+
+    private fun localVideos(ctx: Context, pkg: String): List<ShelfItem> {
+        val out = ArrayList<ShelfItem>()
+        val uri = android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        val proj = arrayOf(
+            android.provider.MediaStore.Video.Media._ID,
+            android.provider.MediaStore.Video.Media.DISPLAY_NAME,
+            android.provider.MediaStore.Video.Media.DURATION,
+            android.provider.MediaStore.Video.Media.DATE_ADDED
+        )
+        try {
+            ctx.contentResolver.query(uri, proj, null, null, android.provider.MediaStore.Video.Media.DATE_ADDED + " DESC")?.use { c ->
+                while (c.moveToNext() && out.size < 20) {
+                    val id = c.getLong(0)
+                    val name = (c.getString(1) ?: continue).substringBeforeLast('.')
+                    val dur = c.getLong(2)
+                    val item = android.content.ContentUris.withAppendedId(uri, id)
+                    val open = Intent(Intent.ACTION_VIEW).setDataAndType(item, "video/*").setPackage(pkg)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    val min = dur / 60_000
+                    val meta = if (min > 0) "$min min" else ""
+                    out.add(ShelfItem(name.replace('_', ' ').replace('.', ' '), item.toString(), null, open, meta, ""))
+                }
+            }
+        } catch (e: Exception) {
+        }
+        return out
+    }
+
+    private val genres = mapOf(
+        "action" to "Acțiune", "adventure" to "Aventură", "animation" to "Animație", "comedy" to "Comedie",
+        "crime" to "Crimă", "documentary" to "Documentar", "drama" to "Dramă", "family" to "Familie",
+        "fantasy" to "Fantezie", "history" to "Istoric", "horror" to "Horror", "music" to "Muzică",
+        "musical" to "Musical", "mystery" to "Mister", "romance" to "Romantic", "science fiction" to "SF",
+        "sci-fi" to "SF", "thriller" to "Thriller", "war" to "Război", "western" to "Western",
+        "biography" to "Biografic", "sport" to "Sport", "reality-tv" to "Reality", "talk-show" to "Talk-show",
+        "game-show" to "Concurs", "news" to "Știri", "short" to "Scurtmetraj", "film-noir" to "Film noir"
+    )
+
+    private fun genreRo(g: String): String = genres[g.trim().lowercase()] ?: g
+
     private val translated = HashMap<String, String>()
 
     private fun translateRo(text: String): String? {
@@ -215,6 +416,8 @@ object ShelfProviders {
 
 /** Incarcator de imagini simplu, cu cache in memorie si micsorare la marimea cardului. */
 object ShelfImages {
+    var appContext: Context? = null
+
     private val pool = Executors.newFixedThreadPool(3)
     private val main = Handler(Looper.getMainLooper())
     private val cache = object : LruCache<String, Bitmap>(48 * 1024 * 1024) {
@@ -230,8 +433,20 @@ object ShelfImages {
         }
         target.setImageDrawable(null)
         pool.execute {
-            val bmp = try {
-                val bytes = URL(url).openStream().use { it.readBytes() }
+            val bmp = if (url.startsWith("content://")) {
+                try {
+                    appContext?.contentResolver?.loadThumbnail(Uri.parse(url), android.util.Size(maxW, maxW * 9 / 16), null)
+                } catch (t: Throwable) {
+                    null
+                }
+            } else try {
+                val bytes = try {
+                    URL(url).openStream().use { it.readBytes() }
+                } catch (e: Exception) {
+                    // nu toate videoclipurile au miniatura maxres: incercam varianta mai mica
+                    if (url.contains("maxresdefault")) URL(url.replace("maxresdefault", "hqdefault")).openStream().use { it.readBytes() }
+                    else throw e
+                }
                 val o = BitmapFactory.Options()
                 o.inJustDecodeBounds = true
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
@@ -285,6 +500,7 @@ class TopShelfView(ctx: Context, private val dp: (Int) -> Int, private val cardW
     private val shelfH: Int
 
     init {
+        ShelfImages.appContext = ctx.applicationContext
         orientation = VERTICAL
         clipChildren = false
         clipToPadding = false
@@ -352,7 +568,7 @@ class TopShelfView(ctx: Context, private val dp: (Int) -> Int, private val cardW
                 items = loaded
                 adapter.notifyDataSetChanged()
                 list.scrollToPosition(0)
-                title.text = app.label.uppercase() + "  ·  POPULARE ACUM"
+                title.text = app.label.uppercase() + "  ·  " + ShelfProviders.label(pkg)
                 hero.animate().alpha(0f).setDuration(160).withEndAction { hero.visibility = GONE }.start()
                 list.visibility = VISIBLE
                 list.alpha = 0f

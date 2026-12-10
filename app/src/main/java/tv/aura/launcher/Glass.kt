@@ -97,7 +97,7 @@ object GlassIcons {
     }
 
     /** Pixelii apropiati de culoarea de fundal devin transparenti, restul devin albi. */
-    private fun key(px: IntArray, bg: Int): IntArray {
+    private fun key(px: IntArray, bg: Int, lo: Float = 38f): IntArray {
         val br = Color.red(bg)
         val bgc = Color.green(bg)
         val bb = Color.blue(bg)
@@ -107,7 +107,7 @@ object GlassIcons {
             val dg = ((p shr 8) and 0xFF) - bgc
             val db = (p and 0xFF) - bb
             val d = sqrt((dr * dr + dg * dg + db * db).toFloat())
-            var t = ((d - 38f) / 70f).coerceIn(0f, 1f)
+            var t = ((d - lo) / 70f).coerceIn(0f, 1f)
             t = t * t * (3f - 2f * t)
             ((a(p) * t).toInt() shl 24) or 0xFFFFFF
         }
@@ -133,12 +133,20 @@ object GlassIcons {
             if (opaque.isEmpty()) return null
             val mask = IntArray(px.size) { i -> (a(px[i]) shl 24) or 0xFFFFFF }
             val (bg, share) = dominant(px, opaque)
-            if (share >= 0.5f) {
-                // forma plina cu detalii in interior (ex. litera pe un cerc): pastram detaliile
-                val keyed = key(px, bg)
-                val cov = coverage(keyed)
+            if (share >= 0.35f) {
+                // forma plina cu un simbol in interior (romb cu play, cerc cu litera):
+                // forma ramane alba, iar simbolul se decupeaza din ea, ca iconitele monocrome Apple
+                val detail = key(px, bg, 64f)
+                val cov = coverage(detail)
                 val orig = coverage(px)
-                if (cov > orig * 0.06 && cov < orig * 0.85) keyed else mask
+                if (cov > orig * 0.02 && cov < orig * 0.7) {
+                    IntArray(px.size) { i ->
+                        val na = a(px[i]) * (255 - a(detail[i])) / 255
+                        (na shl 24) or 0xFFFFFF
+                    }
+                } else {
+                    mask
+                }
             } else {
                 mask
             }
