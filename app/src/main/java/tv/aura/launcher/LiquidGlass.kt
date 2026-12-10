@@ -147,6 +147,7 @@ class GlassBackdrop(private val bg: BackgroundView) : Choreographer.FrameCallbac
     private val videoPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private var videoFrame: Bitmap? = null
     private val bgLoc = IntArray(2)
+    private val videoDst = RectF()
 
     fun start() {
         if (running) return
@@ -206,7 +207,13 @@ class GlassBackdrop(private val bg: BackgroundView) : Choreographer.FrameCallbac
                 if (!layer.isAvailable) continue
                 layer.getBitmap(f)
                 videoPaint.alpha = (layer.alpha * 255f).roundToInt()
-                c.drawBitmap(f, 0f, 0f, videoPaint)
+                // getBitmap() da cadrul fara decupajul (setTransform) folosit pe ecran: il aplicam aici
+                c.save()
+                c.scale(scale, scale)
+                c.concat(layer.getTransform(null))
+                videoDst.set(0f, 0f, w.toFloat(), h.toFloat())
+                c.drawBitmap(f, null, videoDst, videoPaint)
+                c.restore()
                 continue
             }
             c.save()
@@ -321,11 +328,11 @@ class LiquidGlassPainter(private val density: Float) {
             c.clipPath(clip)
             // 1. fundalul refractat (centrul plat il arata aproape neschimbat)
             fillVerts(rect, w, h)
-            if (p.chroma > 0.01f && focus > 0.02f) {
+            if (p.chroma > 0.01f) {
                 // franja de culoare: albastrul se indoaie mai mult decat rosul
                 val layer = c.saveLayer(rect, null)
                 c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-                val ch = p.chroma * focus
+                val ch = p.chroma
                 drawPass(c, keepR, refr, screenX, screenY, screenScale, origin, s, rect)
                 drawPass(c, keepG, refr * (1f + ch * 0.5f), screenX, screenY, screenScale, origin, s, rect)
                 drawPass(c, keepB, refr * (1f + ch), screenX, screenY, screenScale, origin, s, rect)
@@ -342,20 +349,16 @@ class LiquidGlassPainter(private val density: Float) {
             c.restore()
         } else {
             // fara copie a fundalului (sau Android vechi): sticla fumurie simpla
-            fallback.color = Color.argb(70, 255, 255, 255)
+            fallback.color = Color.argb(30, 255, 255, 255)
             c.drawPath(clip, fallback)
         }
 
-        // 2. nuanta: contrastul pentru logo-urile albe vine din ea, nu din noroc
-        tint.color = p.tint
-        c.drawPath(clip, tint)
+        // 2. nuanta foarte usoara (ca pe liquidglass.dev), ca sticla sa ramana transparenta
+        if (Color.alpha(p.tint) > 0) {
+            tint.color = p.tint
+            c.drawPath(clip, tint)
+        }
 
-        // 3. grosimea sticlei: o urma de alb sus, aproape nimic jos
-        body.shader = LinearGradient(
-            0f, rect.top, 0f, rect.bottom,
-            Color.argb((22 + 22 * focus).roundToInt(), 255, 255, 255), Color.TRANSPARENT, Shader.TileMode.CLAMP
-        )
-        c.drawPath(clip, body)
 
         // 4. reflexia de pe margine, directionala
         val hw = w.roundToInt()
@@ -447,13 +450,14 @@ class GlassTileDrawable(
     private val rect = RectF()
     private val loc = IntArray(2)
 
-    private val rest = GlassOpticsParams(
-        refraction = 12f, bezel = 0.35f, chroma = 0.1f, specular = 0.5f, specularWidth = 1.5f,
-        tint = Color.argb(64, 6, 8, 14)
-    )
-    private val lifted = GlassOpticsParams(
-        refraction = 16f, bezel = 0.45f, chroma = 0.18f, specular = 0.7f, specularWidth = 1.8f,
-        tint = Color.argb(46, 6, 8, 14)
+    // valorile suprafetei <lg-dock> de pe liquidglass.dev; la focus lentila se adanceste lin
+    private fun optics(f: Float) = GlassOpticsParams(
+        refraction = 18f + 6f * f,
+        bezel = 0.5f + 0.1f * f,
+        chroma = 0.1f + 0.05f * f,
+        specular = 0.5f + 0.2f * f,
+        specularWidth = 2f,
+        tint = Color.argb((26 + 10 * f).roundToInt(), 255, 255, 255)
     )
 
     override fun draw(c: Canvas) {
@@ -470,7 +474,7 @@ class GlassTileDrawable(
             sx = loc[0] + b.left * ss
             sy = loc[1] + b.top * ss
         }
-        painter.draw(c, rect, radius, if (focus > 0.5f) lifted else rest, backdrop, sx, sy, ss, focus)
+        painter.draw(c, rect, radius, optics(focus), backdrop, sx, sy, ss, focus)
     }
 
     override fun setAlpha(alpha: Int) {}

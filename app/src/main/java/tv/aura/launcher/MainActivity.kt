@@ -667,9 +667,10 @@ class MainActivity : Activity() {
         private val r = RectF()
         private val loc = IntArray(2)
         // card de sticla peste o poza: margine ingusta, refractie moderata (valorile din skill)
+        // suprafata <lg-dock> de pe liquidglass.dev: alb 14%, refractie 18, bezel 0,5, franja 0,1
         private val optics = GlassOpticsParams(
-            refraction = 13f, bezel = 0.3f, chroma = 0.1f, specular = 0.5f, specularWidth = 1.5f,
-            tint = Color.argb(40, 6, 8, 14)
+            refraction = 18f, bezel = 0.5f, chroma = 0.1f, specular = 0.5f, specularWidth = 2f,
+            tint = Color.argb(36, 255, 255, 255)
         )
 
         override fun onDraw(c: Canvas, parent: RecyclerView, state: RecyclerView.State) {
