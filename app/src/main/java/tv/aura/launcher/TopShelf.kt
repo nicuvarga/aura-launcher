@@ -590,8 +590,10 @@ class TopShelfView(ctx: Context, private val dp: (Int) -> Int, private val cardW
     fun prefetch(pkgs: List<String>) {
         for (p in pkgs) if (ShelfProviders.supports(p)) worker.execute {
             try {
-                ShelfProviders.load(context, p)
+                val n = ShelfProviders.load(context, p).size
+                android.util.Log.i("AuraShelf", "prefetch $p -> $n items")
             } catch (t: Throwable) {
+                android.util.Log.w("AuraShelf", "prefetch $p failed", t)
             }
         }
     }

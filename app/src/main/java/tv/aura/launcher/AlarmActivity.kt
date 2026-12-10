@@ -68,6 +68,20 @@ class AlarmActivity : Activity() {
         val stop = Button(this)
         stop.text = "Oprește alarma"
         stop.textSize = 18f
+        stop.isAllCaps = false
+        stop.setTextColor(Color.WHITE)
+        stop.setPadding((28 * d).toInt(), (12 * d).toInt(), (28 * d).toInt(), (12 * d).toInt())
+        // pastila de sticla transparenta (alb 14%, margine luminoasa), mai aprinsa la focus
+        fun pill(fill: Int, edge: Int) = GradientDrawable().apply {
+            cornerRadius = 30 * d
+            setColor(fill)
+            setStroke((1.5f * d).toInt(), edge)
+        }
+        val states = android.graphics.drawable.StateListDrawable()
+        states.addState(intArrayOf(android.R.attr.state_focused), pill(Color.argb(90, 255, 255, 255), Color.argb(240, 255, 255, 255)))
+        states.addState(intArrayOf(), pill(Color.argb(36, 255, 255, 255), Color.argb(140, 255, 255, 255)))
+        stop.background = states
+        stop.stateListAnimator = null
         stop.setOnClickListener { finish() }
         box.addView(
             stop,

@@ -447,7 +447,9 @@ class GlassTileDrawable(
     private val radius: Float,
     density: Float,
     private val host: View? = null,
-    private val backdrop: GlassBackdrop? = null
+    private val backdrop: GlassBackdrop? = null,
+    /** Optica proprie (butoane, panouri); implicit cea a placilor din dock. */
+    private val opticsFor: ((Float) -> GlassOpticsParams)? = null
 ) : Drawable() {
 
     /** 0 = normal, 1 = selectat. */
@@ -488,7 +490,7 @@ class GlassTileDrawable(
             sx = loc[0] + b.left * ss
             sy = loc[1] + b.top * ss
         }
-        painter.draw(c, rect, radius, optics(focus), backdrop, sx, sy, ss, focus)
+        painter.draw(c, rect, radius, opticsFor?.invoke(focus) ?: optics(focus), backdrop, sx, sy, ss, focus)
     }
 
     override fun setAlpha(alpha: Int) {}

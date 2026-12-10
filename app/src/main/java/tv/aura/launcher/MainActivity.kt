@@ -83,6 +83,7 @@ class MainActivity : Activity() {
     private lateinit var backdrop: GlassBackdrop
     private lateinit var shelf: TopShelfView
     private lateinit var immersive: ImmersiveView
+    private lateinit var glassMenu: GlassMenuView
     private var immersiveOn = false
     private val autoHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val autoAdvance = Runnable { advanceShelf() }
@@ -145,6 +146,9 @@ class MainActivity : Activity() {
         rv.addItemDecoration(GlassDockDecoration())
         rv.adapter = adapter
         root.addView(rv, FrameLayout.LayoutParams(MATCH, MATCH))
+        glassMenu = GlassMenuView(this, { dp(it) }, backdrop)
+        glassMenu.onClosed = { rv.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS }
+        root.addView(glassMenu, FrameLayout.LayoutParams(MATCH, MATCH))
         // sticla trebuie redesenata cand se schimba fundalul din spate sau cand se misca lista
         backdrop.onUpdated = { refreshGlass() }
         rv.addOnScrollListener(object : RecyclerView.OnScrollListener() {
@@ -257,7 +261,14 @@ class MainActivity : Activity() {
         rv.invalidate()
     }
 
+    /** Meniu din sticla; cat e deschis, focusul nu poate scapa pe placile din spate. */
+    private fun openMenu(heading: String, items: List<String>, onPick: (Int) -> Unit) {
+        glassMenu.show(heading, items, onPick)
+        rv.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+    }
+
     private fun refreshGlass() {
+        glassMenu.refresh()
         rv.invalidate()
         for (i in 0 until rv.childCount) {
             val vh = rv.getChildViewHolder(rv.getChildAt(i))
@@ -276,6 +287,10 @@ class MainActivity : Activity() {
     }
 
     private fun goHome() {
+        if (glassMenu.isOpen) {
+            glassMenu.close()
+            return
+        }
         exitImmersive()
         if (items.size < 2) return
         rv.scrollToPosition(0)
@@ -427,9 +442,7 @@ class MainActivity : Activity() {
     private fun showWallpaperDialog() {
         val names = arrayOf("Automat (pozele și video-urile mele)", "Aurora", "Apus", "Ocean", "Noapte")
         val modes = arrayOf("auto", "aurora", "apus", "ocean", "noapte")
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Fundal")
-            .setItems(names) { _, which ->
+        openMenu("Fundal", names.toList()) { which ->
                 val mode = modes[which]
                 prefs.edit().putString("bg", mode).apply()
                 bg.reload(wallpaperDir(), mode)
@@ -442,7 +455,6 @@ class MainActivity : Activity() {
                     ).show()
                 }
             }
-            .show()
     }
 
     private fun showAlarmDialog() {
@@ -457,7 +469,7 @@ class MainActivity : Activity() {
         } else {
             "Alarmă: oprită"
         }
-        AlarmDialogHelper.show(this, now, names.toTypedArray()) { which ->
+        openMenu(now, names) { which ->
             when {
                 which == 0 -> {
                     AlarmScheduler.set(this, false, AlarmScheduler.minutes(this))
@@ -548,10 +560,7 @@ class MainActivity : Activity() {
             }
         }
 
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle(app.label)
-            .setItems(labels.toTypedArray()) { _, which -> actions[which].invoke() }
-            .show()
+        openMenu(app.label, labels) { which -> actions[which].invoke() }
     }
 
     private fun startSafely(i: Intent) {
