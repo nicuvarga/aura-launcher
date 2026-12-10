@@ -117,6 +117,7 @@ class MainActivity : Activity() {
         shelf = TopShelfView(this, { dp(it) }, cardW)
         immersive = ImmersiveView(this) { dp(it) }
         root.addView(immersive, FrameLayout.LayoutParams(MATCH, MATCH))
+        backdrop.extraLayers = listOf(immersive)
         shelf.onItemFocus = { item, index, count ->
             if (item != null) {
                 enterImmersive(item)
@@ -630,7 +631,7 @@ class MainActivity : Activity() {
             val vh = AppVH(box, art, label)
 
             box.setOnFocusChangeListener { _, has ->
-                val s = if (has) 1.13f else 1f
+                val s = if (has) 1.22f else 1f
                 box.translationZ = if (has) 1f else 0f
                 (art.tag as? android.animation.Animator)?.cancel()
                 val glassAnim = android.animation.ValueAnimator.ofFloat(glass.focus, if (has) 1f else 0f)
@@ -660,7 +661,7 @@ class MainActivity : Activity() {
                 }
                 art.animate()
                     .scaleX(s).scaleY(s)
-                    .translationZ(if (has) dp(18).toFloat() else 0f)
+                    .translationZ(if (has) dp(30).toFloat() else 0f)
                     .setDuration(if (has) 260 else 200)
                     .setInterpolator(
                         if (has) PathInterpolator(0.25f, 1.25f, 0.4f, 1f) else PathInterpolator(0.23f, 1f, 0.32f, 1f)
@@ -696,12 +697,12 @@ class MainActivity : Activity() {
                 val ok = keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER
                 if (ok && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                     // apasare: sticla se lateste si se turteste, ca un strop
-                    art.animate().scaleX(1.13f * 1.07f).scaleY(1.13f * 0.93f)
+                    art.animate().scaleX(1.22f * 1.07f).scaleY(1.22f * 0.93f)
                         .setDuration(110).setInterpolator(PathInterpolator(0.23f, 1f, 0.32f, 1f)).start()
                     false
                 } else if (ok && event.action == KeyEvent.ACTION_UP) {
                     // eliberare: revine cu un mic resort
-                    art.animate().scaleX(1.13f).scaleY(1.13f)
+                    art.animate().scaleX(1.22f).scaleY(1.22f)
                         .setDuration(320).setInterpolator(OvershootInterpolator(2.2f)).start()
                     false
                 } else if (keyCode == KeyEvent.KEYCODE_MENU && event.action == KeyEvent.ACTION_UP) {

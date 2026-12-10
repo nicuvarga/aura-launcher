@@ -352,8 +352,8 @@ class TopShelfView(ctx: Context, private val dp: (Int) -> Int, private val cardW
                     main.post { if (!list.hasFocus()) onItemFocus?.invoke(null, -1, 0) }
                 }
                 card.foreground = if (has) ring else null
-                card.animate().scaleX(if (has) 1.08f else 1f).scaleY(if (has) 1.08f else 1f)
-                    .translationZ(if (has) dp(16).toFloat() else 0f)
+                card.animate().scaleX(if (has) 1.14f else 1f).scaleY(if (has) 1.14f else 1f)
+                    .translationZ(if (has) dp(26).toFloat() else 0f)
                     .setDuration(if (has) 260 else 200)
                     .setInterpolator(if (has) PathInterpolator(0.25f, 1.25f, 0.4f, 1f) else PathInterpolator(0.23f, 1f, 0.32f, 1f))
                     .start()

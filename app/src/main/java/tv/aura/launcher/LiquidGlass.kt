@@ -138,6 +138,9 @@ class GlassBackdrop(private val bg: BackgroundView) : Choreographer.FrameCallbac
     var version = 0
         private set
 
+    /** Straturi in plus peste fundal (pagina imersiva), ca sticla sa refracte ce e chiar in spate. */
+    var extraLayers: List<View> = emptyList()
+
     /** Apelat dupa fiecare actualizare, ca placile vizibile sa se redeseneze. */
     var onUpdated: (() -> Unit)? = null
 
@@ -196,7 +199,7 @@ class GlassBackdrop(private val bg: BackgroundView) : Choreographer.FrameCallbac
         scale = bw.toFloat() / w
         val c = canvas ?: return
         c.drawColor(Color.BLACK, PorterDuff.Mode.SRC)
-        for (layer in bg.layersForGlass()) {
+        for (layer in bg.layersForGlass() + extraLayers) {
             if (layer.alpha <= 0.01f || layer.visibility != View.VISIBLE) continue
             if (layer is android.view.TextureView) {
                 var f = videoFrame
@@ -281,6 +284,8 @@ class LiquidGlassPainter(private val density: Float) {
     private val body = Paint(Paint.ANTI_ALIAS_FLAG)
     private val shine = Paint(Paint.FILTER_BITMAP_FLAG)
     private val fallback = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val ringRect = RectF()
     private val clip = Path()
     private var shader: BitmapShader? = null
     private var shaderBitmap: Bitmap? = null
@@ -370,6 +375,15 @@ class LiquidGlassPainter(private val density: Float) {
         }
         shine.alpha = (255f * min(1f, p.specular * (1f + 0.6f * focus))).roundToInt()
         c.drawBitmap(highlight!!, rect.left, rect.top, shine)
+
+        // 5. la selectie: contur alb clar, ca placa sa iasa in evidenta
+        if (focus > 0.01f) {
+            ring.strokeWidth = 2.5f * density
+            ring.color = Color.argb((235 * focus).roundToInt(), 255, 255, 255)
+            val inset = ring.strokeWidth / 2f
+            ringRect.set(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset)
+            c.drawRoundRect(ringRect, r - inset, r - inset, ring)
+        }
     }
 
     private fun drawPass(
@@ -452,12 +466,12 @@ class GlassTileDrawable(
 
     // valorile suprafetei <lg-dock> de pe liquidglass.dev; la focus lentila se adanceste lin
     private fun optics(f: Float) = GlassOpticsParams(
-        refraction = 18f + 6f * f,
-        bezel = 0.5f + 0.1f * f,
-        chroma = 0.1f + 0.05f * f,
-        specular = 0.5f + 0.2f * f,
-        specularWidth = 2f,
-        tint = Color.argb((26 + 10 * f).roundToInt(), 255, 255, 255)
+        refraction = 18f + 14f * f,
+        bezel = 0.5f + 0.2f * f,
+        chroma = 0.1f + 0.1f * f,
+        specular = 0.5f + 0.5f * f,
+        specularWidth = 2f + 1.5f * f,
+        tint = Color.argb((26 + 54 * f).roundToInt(), 255, 255, 255)
     )
 
     override fun draw(c: Canvas) {
