@@ -9,22 +9,109 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
-import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
+import android.os.Build
+import kotlin.math.atan2
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
 /**
- * Placa de "liquid glass": sticla fumurie translucida, corp alb in degrade,
- * margine luminoasa (mai puternica sus), stralucire difuza si o raza de lumina
- * care traverseaza placa la focus.
+ * Pictorul de "liquid glass": sticla limpede in mijloc (fundalul se vede clar),
+ * lumina concentrata spre muchii ca la o lentila groasa, reflexii speculare
+ * puternice pe coltul de sus-stanga si mai slabe pe cel de jos-dreapta,
+ * plus o a doua muchie interioara fina (grosimea sticlei).
  */
-class GlassTileDrawable(private val radius: Float, private val density: Float) : Drawable() {
+class LiquidGlassPainter(private val density: Float) {
+
+    private val tint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val lens = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        if (Build.VERSION.SDK_INT >= 28) maskFilter = BlurMaskFilter(8f * density, BlurMaskFilter.Blur.NORMAL)
+    }
+    private val curve = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val inner = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val clip = Path()
+    private val r = RectF()
+
+    private fun white(a: Float) = Color.argb(a.toInt().coerceIn(0, 255), 255, 255, 255)
+
+    /** focus: 0 = normal, 1 = selectat. */
+    fun draw(c: Canvas, rect: RectF, radius: Float, focus: Float) {
+        if (rect.isEmpty) return
+        fun lerp(a: Float, b: Float) = a + (b - a) * focus
+        val w = rect.width()
+        val h = rect.height()
+        val cx = rect.centerX()
+        val cy = rect.centerY()
+
+        // 0. nuanta abia perceptibila: sticla ramane limpede, logo-ul alb ramane lizibil
+        tint.color = Color.argb(lerp(24f, 14f).toInt(), 6, 8, 16)
+        c.drawRoundRect(rect, radius, radius, tint)
+
+        clip.reset()
+        clip.addRoundRect(rect, radius, radius, Path.Direction.CW)
+        c.save()
+        c.clipPath(clip)
+
+        // 1. efectul de lentila: lumina refractata se aduna spre muchii, mijlocul ramane clar
+        if (Build.VERSION.SDK_INT >= 28) {
+            lens.strokeWidth = min(min(w, h) * 0.32f, 16f * density)
+            lens.shader = sweep(cx, cy, w, h, lerp(120f, 170f), lerp(60f, 95f), lerp(26f, 44f))
+            c.drawRoundRect(rect, radius, radius, lens)
+        }
+
+        // 2. curbura suprafetei: o reflexie fina doar pe marginea de sus
+        curve.shader = LinearGradient(
+            0f, rect.top, 0f, rect.top + min(h * 0.4f, 40f * density),
+            white(lerp(26f, 40f)), Color.TRANSPARENT, Shader.TileMode.CLAMP
+        )
+        c.drawRect(rect, curve)
+        c.restore()
+
+        // 3. muchia speculara: foarte luminoasa sus-stanga, mai slaba jos-dreapta
+        val sw = density * lerp(1.3f, 2f)
+        rim.strokeWidth = sw
+        rim.shader = sweep(cx, cy, w, h, lerp(235f, 255f), lerp(120f, 180f), lerp(34f, 70f))
+        r.set(rect)
+        r.inset(sw / 2f, sw / 2f)
+        c.drawRoundRect(r, radius - sw / 2f, radius - sw / 2f, rim)
+
+        // 4. a doua muchie, in interior: grosimea sticlei
+        val iw = density * 0.9f
+        val off = sw + density * 1.8f
+        inner.strokeWidth = iw
+        inner.shader = sweep(cx, cy, w, h, lerp(80f, 130f), lerp(30f, 55f), 0f)
+        r.set(rect)
+        r.inset(off, off)
+        val ir = max(0f, radius - off)
+        c.drawRoundRect(r, ir, ir, inner)
+    }
+
+    /**
+     * Gradient circular in jurul placii: varf pe coltul de sus-stanga, muchia de sus
+     * luminata, reflexie secundara pe coltul de jos-dreapta, laturile intunecate.
+     * Unghiurile cresc in sensul acelor de ceas pornind de la dreapta (0 = dreapta, 0.25 = jos).
+     */
+    private fun sweep(cx: Float, cy: Float, w: Float, h: Float, peak: Float, top: Float, low: Float): SweepGradient {
+        val a = (Math.toDegrees(atan2(h, w).toDouble()).toFloat() / 360f).coerceIn(0.03f, 0.22f)
+        val pos = floatArrayOf(0f, a * 0.4f, a, a + 0.09f, 0.42f, 0.4f + a, 0.5f + a, 0.62f + a, 1f)
+        val col = intArrayOf(
+            white(low), white(low), white(peak * 0.6f), white(low), white(low),
+            white(low), white(peak), white(top), white(low)
+        )
+        return SweepGradient(cx, cy, col, pos)
+    }
+}
+
+/** Placa de "liquid glass" a unei aplicatii, cu o raza de lumina care traverseaza placa la focus. */
+class GlassTileDrawable(private val radius: Float, density: Float) : Drawable() {
 
     /** 0 = normal, 1 = selectat. */
     var focus = 0f
@@ -40,66 +127,30 @@ class GlassTileDrawable(private val radius: Float, private val density: Float) :
             invalidateSelf()
         }
 
+    private val painter = LiquidGlassPainter(density)
     private val rect = RectF()
-    private val rim = RectF()
     private val clip = Path()
-    private val base = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val body = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val glint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-    private fun lerp(a: Float, b: Float) = a + (b - a) * focus
     private fun white(a: Float) = Color.argb(a.toInt().coerceIn(0, 255), 255, 255, 255)
 
     override fun draw(c: Canvas) {
         val b = bounds
         if (b.isEmpty) return
         rect.set(b)
-        val w = rect.width()
-        val h = rect.height()
+        painter.draw(c, rect, radius, focus)
 
-        // 1. baza fumurie: tine logo-ul alb lizibil si peste fundaluri luminoase
-        base.color = Color.argb(lerp(70f, 40f).toInt(), 8, 10, 18)
-        c.drawRoundRect(rect, radius, radius, base)
-
-        // 2. corpul sticlei: alb mai intens sus, aproape transparent jos
-        body.shader = LinearGradient(
-            0f, rect.top, 0f, rect.bottom,
-            white(lerp(46f, 88f)), white(lerp(12f, 34f)), Shader.TileMode.CLAMP
-        )
-        c.drawRoundRect(rect, radius, radius, body)
-
-        // 3. stralucire difuza din coltul de sus-stanga
-        glow.shader = RadialGradient(
-            rect.left + w * 0.22f, rect.top, max(w, h) * 0.75f,
-            white(lerp(34f, 60f)), Color.TRANSPARENT, Shader.TileMode.CLAMP
-        )
-        c.drawRoundRect(rect, radius, radius, glow)
-
-        // 4. marginea luminoasa (refractia de pe muchie)
-        val sw = density * lerp(1f, 2f)
-        edge.strokeWidth = sw
-        rim.set(rect)
-        rim.inset(sw / 2f, sw / 2f)
-        edge.shader = LinearGradient(
-            0f, rect.top, 0f, rect.bottom,
-            intArrayOf(white(lerp(150f, 245f)), white(lerp(28f, 90f)), white(lerp(60f, 160f))),
-            floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
-        )
-        c.drawRoundRect(rim, radius - sw / 2f, radius - sw / 2f, edge)
-
-        // 5. raza de lumina la focus
         val s = sheen
         if (s in 0f..1f) {
+            val w = rect.width()
             clip.reset()
             clip.addRoundRect(rect, radius, radius, Path.Direction.CW)
             c.save()
             c.clipPath(clip)
             val x = rect.left - w * 0.6f + (w * 2.2f) * s
             glint.shader = LinearGradient(
-                x - w * 0.22f, rect.top, x + w * 0.22f, rect.bottom,
-                intArrayOf(Color.TRANSPARENT, white(70f * (1f - s * 0.4f)), Color.TRANSPARENT),
+                x - w * 0.18f, rect.top, x + w * 0.18f, rect.bottom,
+                intArrayOf(Color.TRANSPARENT, white(60f * (1f - s * 0.4f)), Color.TRANSPARENT),
                 null, Shader.TileMode.CLAMP
             )
             c.drawRect(rect, glint)

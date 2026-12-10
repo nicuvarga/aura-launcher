@@ -642,12 +642,7 @@ class MainActivity : Activity() {
 
     /** Panou de "sticla" translucid desenat in spatele randului de favorite (dock). */
     inner class GlassDockDecoration : RecyclerView.ItemDecoration() {
-        private val base = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(46, 8, 10, 18) }
-        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = dp(1).toFloat()
-        }
+        private val painter = LiquidGlassPainter(resources.displayMetrics.density)
         private val r = RectF()
 
         override fun onDraw(c: Canvas, parent: RecyclerView, state: RecyclerView.State) {
@@ -678,18 +673,7 @@ class MainActivity : Activity() {
                 bottom + dp(8)
             )
             val rad = dp(26).toFloat()
-            fill.shader = android.graphics.LinearGradient(
-                0f, r.top, 0f, r.bottom,
-                Color.argb(40, 255, 255, 255), Color.argb(10, 255, 255, 255), android.graphics.Shader.TileMode.CLAMP
-            )
-            stroke.shader = android.graphics.LinearGradient(
-                0f, r.top, 0f, r.bottom,
-                intArrayOf(Color.argb(130, 255, 255, 255), Color.argb(25, 255, 255, 255), Color.argb(70, 255, 255, 255)),
-                floatArrayOf(0f, 0.55f, 1f), android.graphics.Shader.TileMode.CLAMP
-            )
-            c.drawRoundRect(r, rad, rad, base)
-            c.drawRoundRect(r, rad, rad, fill)
-            c.drawRoundRect(r, rad, rad, stroke)
+            painter.draw(c, r, rad, 0f)
         }
     }
 }
