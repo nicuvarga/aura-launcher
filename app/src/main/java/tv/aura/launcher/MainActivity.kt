@@ -81,6 +81,7 @@ class MainActivity : Activity() {
     private lateinit var rv: RecyclerView
     private lateinit var bg: BackgroundView
     private lateinit var backdrop: GlassBackdrop
+    private lateinit var shelf: TopShelfView
     private val adapter = AppsAdapter()
     private var apps: List<AppEntry> = emptyList()
     private var items: List<Item> = emptyList()
@@ -109,6 +110,7 @@ class MainActivity : Activity() {
         bg = BackgroundView(this)
         root.addView(bg, FrameLayout.LayoutParams(MATCH, MATCH))
         backdrop = GlassBackdrop(bg)
+        shelf = TopShelfView(this, { dp(it) }, cardW)
 
         rv = RecyclerView(this)
         rv.clipChildren = false
@@ -486,24 +488,10 @@ class MainActivity : Activity() {
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
             val ctx = parent.context
             if (viewType == T_HEADER) {
-                val box = LinearLayout(ctx)
-                box.orientation = LinearLayout.VERTICAL
-                box.setPadding(dp(9), dp(30), 0, dp(34))
-                box.layoutParams = RecyclerView.LayoutParams(MATCH, WRAP)
-                val clock = TextClock(ctx)
-                clock.format24Hour = "HH:mm"
-                clock.format12Hour = "HH:mm"
-                clock.textSize = 58f
-                clock.setTextColor(Color.WHITE)
-                clock.typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL)
-                box.addView(clock)
-                val date = TextClock(ctx)
-                date.format24Hour = "EEEE, d MMMM"
-                date.format12Hour = "EEEE, d MMMM"
-                date.textSize = 15f
-                date.setTextColor(Color.argb(190, 255, 255, 255))
-                box.addView(date)
-                return PlainVH(box)
+                // randul de sus: ceasul + continutul aplicatiei selectate in dock
+                (shelf.parent as? ViewGroup)?.removeView(shelf)
+                shelf.layoutParams = RecyclerView.LayoutParams(MATCH, WRAP)
+                return PlainVH(shelf).also { it.setIsRecyclable(false) }
             }
             if (viewType == T_TITLE) {
                 val tv = TextView(ctx)
@@ -598,7 +586,10 @@ class MainActivity : Activity() {
                     val pos = vh.bindingAdapterPosition
                     if (pos >= 0 && pos < items.size) {
                         val it = items[pos]
-                        if (it is AppItem) lastPkg = it.app.pkg
+                        if (it is AppItem) {
+                            lastPkg = it.app.pkg
+                            if (it.fav) shelf.show(it.app)
+                        }
                         if (pos <= COLS) rv.smoothScrollToPosition(0)
                     }
                 }
