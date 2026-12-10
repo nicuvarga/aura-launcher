@@ -50,10 +50,11 @@ class ShelfItem(
  * launcher instalat de utilizator, asa ca luam continutul din surse publice ale aplicatiilor.
  */
 object ShelfProviders {
-    private val cache = HashMap<String, Pair<Long, List<ShelfItem>>>()
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<ShelfItem>>>()
+    private val locks = java.util.concurrent.ConcurrentHashMap<String, Any>()
     private const val TTL = 30 * 60_000L
 
-    private val labels = HashMap<String, String>()
+    private val labels = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     fun supports(pkg: String): Boolean = kindOf(pkg) != null
 
@@ -75,7 +76,12 @@ object ShelfProviders {
     }
 
     /** Ruleaza pe un fir de fundal. */
-    fun load(ctx: Context, pkg: String): List<ShelfItem> {
+    fun load(ctx: Context, pkg: String): List<ShelfItem> = synchronized(locks.getOrPut(pkg) { Any() }) {
+        loadLocked(ctx, pkg)
+    }
+
+    // aceeasi aplicatie se incarca o singura data deodata (preincarcare + selectie); aplicatii diferite, in paralel
+    private fun loadLocked(ctx: Context, pkg: String): List<ShelfItem> {
         cache[pkg]?.let { if (System.currentTimeMillis() - it.first < TTL) return it.second }
         val kind = kindOf(pkg)
         val items = when {
@@ -578,6 +584,16 @@ class TopShelfView(ctx: Context, private val dp: (Int) -> Int, private val cardW
         heroName.typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
         hero.addView(heroName, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START))
         addView(hero, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, shelfH))
+    }
+
+    /** Incarca dinainte randurile aplicatiilor din dock, ca sa apara imediat la selectie. */
+    fun prefetch(pkgs: List<String>) {
+        for (p in pkgs) if (ShelfProviders.supports(p)) worker.execute {
+            try {
+                ShelfProviders.load(context, p)
+            } catch (t: Throwable) {
+            }
+        }
     }
 
     /** Apelat cand se selecteaza o aplicatie din dock. */

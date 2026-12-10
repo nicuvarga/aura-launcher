@@ -366,10 +366,22 @@ class MainActivity : Activity() {
     private fun favorites(): MutableList<String> {
         val saved = prefs.getString("favs", null)
         if (saved != null) {
-            return saved.split("|").filter { it.isNotEmpty() }.toMutableList()
+            val favs = saved.split("|").filter { it.isNotEmpty() }.toMutableList()
+            // o singura data: aplicatiile care au rand de continut intra in dock (randul apare doar pentru dock)
+            if (!prefs.getBoolean("feeds_in_dock_v1", false) && apps.isNotEmpty()) {
+                val at = favs.indexOf(SETTINGS_ID).let { if (it < 0) favs.size else it }
+                var k = at
+                for (a in apps.sortedBy { it.label.lowercase() }) {
+                    if (!a.synthetic && a.pkg !in favs && ShelfProviders.supports(a.pkg)) favs.add(k++, a.pkg)
+                }
+                saveFavorites(favs)
+                prefs.edit().putBoolean("feeds_in_dock_v1", true).apply()
+            }
+            return favs
         }
         val installed = apps.map { it.pkg }.toSet()
         val favs = DEFAULT_FAVS.filter { it in installed }.toMutableList()
+        for (a in apps) if (!a.synthetic && a.pkg !in favs && ShelfProviders.supports(a.pkg)) favs.add(a.pkg)
         for (a in apps.sortedBy { it.label.lowercase() }) {
             if (favs.size >= COLS - 1) break
             if (a.pkg !in favs && !a.synthetic) favs.add(a.pkg)
@@ -400,6 +412,7 @@ class MainActivity : Activity() {
         }
         items = list
         adapter.notifyDataSetChanged()
+        shelf.prefetch(favs.map { it.pkg })
 
         var idx = items.indexOfFirst { it is AppItem && it.app.pkg == lastPkg }
         if (idx < 0) idx = 1
