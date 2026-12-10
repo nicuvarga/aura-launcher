@@ -93,8 +93,8 @@ object ShelfProviders {
 
     private fun get(url: String): String {
         val c = URL(url).openConnection() as HttpURLConnection
-        c.connectTimeout = 8000
-        c.readTimeout = 8000
+        c.connectTimeout = 6000
+        c.readTimeout = 6000
         c.setRequestProperty("User-Agent", "AuraLauncher")
         try {
             return c.inputStream.bufferedReader().use { it.readText() }
@@ -314,8 +314,35 @@ object ShelfProviders {
 
     private val invidious = listOf("https://inv.nadeko.net", "https://invidious.nerdvpn.de", "https://yewtu.be")
 
+    private val piped = listOf("https://api.piped.private.coffee", "https://pipedapi.kavin.rocks")
+
     private fun youtube(ctx: Context, pkg: String): List<ShelfItem> {
         val fallback = launchIntent(ctx, pkg) ?: return emptyList()
+        for (host in piped) {
+            try {
+                val arr = org.json.JSONArray(get("$host/trending?region=RO"))
+                val out = ArrayList<ShelfItem>()
+                for (i in 0 until minOf(arr.length(), 24)) {
+                    val v = arr.optJSONObject(i) ?: continue
+                    val id = v.optString("url").substringAfter("v=", "").substringBefore('&')
+                    val title = v.optString("title")
+                    if (id.isEmpty() || title.isEmpty()) continue
+                    val watch = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$id"))
+                        .setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    val open = if (watch.resolveActivity(ctx.packageManager) != null) watch else fallback
+                    val bits = ArrayList<String>()
+                    v.optString("uploaderName").takeIf { it.isNotEmpty() }?.let { bits.add(it) }
+                    v.optLong("views", 0).takeIf { it > 0 }?.let { bits.add(views(it)) }
+                    v.optString("uploadedDate").takeIf { it.isNotEmpty() && it != "null" }?.let { bits.add(it) }
+                    val item = ShelfItem(title, "https://i.ytimg.com/vi/$id/hqdefault.jpg", null, open, bits.joinToString("  ·  "), "")
+                    item.hero = "https://i.ytimg.com/vi/$id/maxresdefault.jpg"
+                    out.add(item)
+                }
+                if (out.isNotEmpty()) return out
+            } catch (e: Exception) {
+                android.util.Log.w("AuraShelf", "piped $host failed: $e")
+            }
+        }
         for (host in invidious) {
             try {
                 val arr = org.json.JSONArray(get("$host/api/v1/trending?region=RO"))
@@ -494,7 +521,7 @@ class TopShelfView(ctx: Context, private val dp: (Int) -> Int, private val cardW
     private val heroName = TextView(ctx)
     private val adapter = ShelfAdapter()
     private val main = Handler(Looper.getMainLooper())
-    private val worker = Executors.newSingleThreadExecutor()
+    private val worker = Executors.newCachedThreadPool()
     private var currentPkg: String? = null
     private var items: List<ShelfItem> = emptyList()
     private val shelfH: Int
@@ -560,11 +587,22 @@ class TopShelfView(ctx: Context, private val dp: (Int) -> Int, private val cardW
         title.text = app.label.uppercase()
         showHero(app)
         if (!ShelfProviders.supports(app.pkg)) return
+        title.text = app.label.uppercase() + "  ·  se încarcă…"
         val pkg = app.pkg
         worker.execute {
-            val loaded = try { ShelfProviders.load(context, pkg) } catch (t: Throwable) { emptyList() }
+            val loaded = try {
+                ShelfProviders.load(context, pkg)
+            } catch (t: Throwable) {
+                android.util.Log.w("AuraShelf", "load $pkg failed", t)
+                emptyList()
+            }
+            android.util.Log.i("AuraShelf", "load $pkg -> ${loaded.size} items")
             main.post {
-                if (currentPkg != pkg || loaded.isEmpty()) return@post
+                if (currentPkg != pkg) return@post
+                if (loaded.isEmpty()) {
+                    title.text = app.label.uppercase() + "  ·  nimic de afișat acum"
+                    return@post
+                }
                 items = loaded
                 adapter.notifyDataSetChanged()
                 list.scrollToPosition(0)
