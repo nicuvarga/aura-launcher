@@ -37,7 +37,9 @@ class ShelfItem(
     val logo: String?,
     val open: Intent,
     val meta: String = "",
-    var description: String = ""
+    var description: String = "",
+    val imdbId: String = "",
+    val kind: String = ""
 )
 
 /**
@@ -103,7 +105,7 @@ object ShelfProviders {
                     if (gs.isNotEmpty()) bits.add(gs.joinToString(", "))
                 }
                 bits.add(if (type == "movie") "Film" else "Serial")
-                out.add(ShelfItem(name, bg, logo, open, bits.joinToString("  ·  "), m.optString("description")))
+                out.add(ShelfItem(name, bg, logo, open, bits.joinToString("  ·  "), m.optString("description"), id, type))
             }
             return out
         }
@@ -114,8 +116,58 @@ object ShelfProviders {
             if (i < movies.size) mixed.add(movies[i])
             if (i < series.size) mixed.add(series[i])
         }
-        translateAll(mixed)
+        localize(ctx, mixed)
         return mixed
+    }
+
+    /** Cheia TMDB e pusa pe Shield de scriptul de instalare (nu sta in codul public de pe GitHub). */
+    private fun tmdbKey(ctx: Context): String? = try {
+        java.io.File(ctx.getExternalFilesDir(null), "tmdb_key.txt").readText().trim().takeIf { it.length >= 16 }
+    } catch (e: Exception) {
+        null
+    }
+
+    /**
+     * Descrieri in romana: intai textul oficial de pe TMDB (ro-RO);
+     * unde TMDB nu are traducere romaneasca, traducere automata; altfel ramane originalul.
+     */
+    private fun localize(ctx: Context, items: List<ShelfItem>) {
+        val key = tmdbKey(ctx)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+        try {
+            val jobs = items.map { item ->
+                pool.submit {
+                    var ro: String? = null
+                    if (key != null && item.imdbId.startsWith("tt")) ro = tmdbOverviewRo(key, item.imdbId, item.kind)
+                    if (ro.isNullOrBlank() && item.description.isNotBlank()) ro = translateRo(item.description)
+                    if (!ro.isNullOrBlank()) item.description = ro
+                }
+            }
+            for (j in jobs) {
+                try {
+                    j.get(12, java.util.concurrent.TimeUnit.SECONDS)
+                } catch (e: Exception) {
+                }
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    private fun tmdbOverviewRo(key: String, imdb: String, kind: String): String? = try {
+        val j = JSONObject(get("https://api.themoviedb.org/3/find/$imdb?api_key=$key&external_source=imdb_id&language=ro-RO"))
+        val first = if (kind == "series") listOf("tv_results", "movie_results") else listOf("movie_results", "tv_results")
+        var out: String? = null
+        for (k in first) {
+            val arr = j.optJSONArray(k) ?: continue
+            if (arr.length() > 0) {
+                out = arr.getJSONObject(0).optString("overview").trim().ifEmpty { null }
+                break
+            }
+        }
+        out
+    } catch (e: Exception) {
+        null
     }
 
     private val genres = mapOf(
@@ -129,27 +181,6 @@ object ShelfProviders {
     )
 
     private fun genreRo(g: String): String = genres[g.trim().lowercase()] ?: g
-
-    /** Traduce descrierile in romana, in paralel; daca traducerea nu merge, ramane textul original. */
-    private fun translateAll(items: List<ShelfItem>) {
-        val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
-        try {
-            val jobs = items.filter { it.description.isNotBlank() }.map { item ->
-                pool.submit {
-                    val ro = translateRo(item.description)
-                    if (!ro.isNullOrBlank()) item.description = ro
-                }
-            }
-            for (j in jobs) {
-                try {
-                    j.get(10, java.util.concurrent.TimeUnit.SECONDS)
-                } catch (e: Exception) {
-                }
-            }
-        } finally {
-            pool.shutdownNow()
-        }
-    }
 
     private val translated = HashMap<String, String>()
 
