@@ -32,14 +32,16 @@ import java.util.concurrent.Executors
 
 /** Un card din rândul de sus: imagine lata, titlu si ce se deschide la apasare. */
 class ShelfItem(
-    val title: String,
-    val image: String?,
-    val logo: String?,
+    var title: String,
+    var image: String?,
+    var logo: String?,
     val open: Intent,
     val meta: String = "",
     var description: String = "",
     val imdbId: String = "",
-    val kind: String = ""
+    val kind: String = "",
+    /** Imagine mare pentru pagina imersiva (TMDB, rezolutie originala). */
+    var hero: String? = null
 )
 
 /**
@@ -138,7 +140,21 @@ object ShelfProviders {
             val jobs = items.map { item ->
                 pool.submit {
                     var ro: String? = null
-                    if (key != null && item.imdbId.startsWith("tt")) ro = tmdbOverviewRo(key, item.imdbId, item.kind)
+                    if (key != null && item.imdbId.startsWith("tt")) {
+                        val t = tmdbRo(key, item.imdbId, item.kind)
+                        if (t != null) {
+                            ro = t.overview
+                            // titlul romanesc, unde difera de cel original; logo-ul (in engleza) cedeaza locul textului
+                            if (!t.title.isNullOrBlank() && !t.title.equals(item.title, ignoreCase = true)) {
+                                item.title = t.title
+                                item.logo = null
+                            }
+                            if (t.backdrop != null) {
+                                item.image = "https://image.tmdb.org/t/p/w1280" + t.backdrop
+                                item.hero = "https://image.tmdb.org/t/p/original" + t.backdrop
+                            }
+                        }
+                    }
                     if (ro.isNullOrBlank() && item.description.isNotBlank()) ro = translateRo(item.description)
                     if (!ro.isNullOrBlank()) item.description = ro
                 }
@@ -154,14 +170,21 @@ object ShelfProviders {
         }
     }
 
-    private fun tmdbOverviewRo(key: String, imdb: String, kind: String): String? = try {
+    private class TmdbRo(val title: String?, val overview: String?, val backdrop: String?)
+
+    /** Titlu, descriere (ro-RO) si imaginea de fundal de pe TMDB, dupa codul IMDb. */
+    private fun tmdbRo(key: String, imdb: String, kind: String): TmdbRo? = try {
         val j = JSONObject(get("https://api.themoviedb.org/3/find/$imdb?api_key=$key&external_source=imdb_id&language=ro-RO"))
-        val first = if (kind == "series") listOf("tv_results", "movie_results") else listOf("movie_results", "tv_results")
-        var out: String? = null
-        for (k in first) {
+        val order = if (kind == "series") listOf("tv_results", "movie_results") else listOf("movie_results", "tv_results")
+        var out: TmdbRo? = null
+        for (k in order) {
             val arr = j.optJSONArray(k) ?: continue
             if (arr.length() > 0) {
-                out = arr.getJSONObject(0).optString("overview").trim().ifEmpty { null }
+                val o = arr.getJSONObject(0)
+                val title = o.optString("title").ifEmpty { o.optString("name") }.trim().ifEmpty { null }
+                val overview = o.optString("overview").trim().ifEmpty { null }
+                val backdrop = o.optString("backdrop_path").trim().takeIf { it.startsWith("/") }
+                out = TmdbRo(title, overview, backdrop)
                 break
             }
         }
@@ -169,18 +192,6 @@ object ShelfProviders {
     } catch (e: Exception) {
         null
     }
-
-    private val genres = mapOf(
-        "action" to "Acțiune", "adventure" to "Aventură", "animation" to "Animație", "comedy" to "Comedie",
-        "crime" to "Crimă", "documentary" to "Documentar", "drama" to "Dramă", "family" to "Familie",
-        "fantasy" to "Fantezie", "history" to "Istoric", "horror" to "Horror", "music" to "Muzică",
-        "musical" to "Musical", "mystery" to "Mister", "romance" to "Romantic", "science fiction" to "SF",
-        "sci-fi" to "SF", "thriller" to "Thriller", "war" to "Război", "western" to "Western",
-        "biography" to "Biografic", "sport" to "Sport", "reality-tv" to "Reality", "talk-show" to "Talk-show",
-        "game-show" to "Concurs", "news" to "Știri", "short" to "Scurtmetraj", "film-noir" to "Film noir"
-    )
-
-    private fun genreRo(g: String): String = genres[g.trim().lowercase()] ?: g
 
     private val translated = HashMap<String, String>()
 
@@ -458,11 +469,13 @@ class TopShelfView(ctx: Context, private val dp: (Int) -> Int, private val cardW
             val it = items[position]
             val w = (cardW * 1.6f).toInt()
             holder.name.text = it.title
-            if (it.image != null) ShelfImages.load(it.image, w, holder.img) else holder.img.setImageDrawable(null)
-            if (it.logo != null) {
+            val img = it.image
+            val lg = it.logo
+            if (img != null) ShelfImages.load(img, w, holder.img) else holder.img.setImageDrawable(null)
+            if (lg != null) {
                 holder.name.visibility = View.INVISIBLE
                 holder.logo.visibility = View.VISIBLE
-                ShelfImages.load(it.logo, w / 2, holder.logo)
+                ShelfImages.load(lg, w / 2, holder.logo)
             } else {
                 holder.logo.visibility = View.GONE
                 holder.name.visibility = View.VISIBLE
@@ -590,7 +603,8 @@ class ImmersiveView(ctx: Context, private val dp: (Int) -> Int) : FrameLayout(ct
         next.alpha = 0f
         next.scaleX = 1.06f
         next.scaleY = 1.06f
-        if (item.image != null) ShelfImages.load(item.image, screenW, next) else next.setImageDrawable(null)
+        val big = item.hero ?: item.image
+        if (big != null) ShelfImages.load(big, screenW, next) else next.setImageDrawable(null)
         next.bringToFront()
         // umbrele si textul raman deasupra imaginilor
         for (i in 0 until childCount) {
@@ -602,10 +616,11 @@ class ImmersiveView(ctx: Context, private val dp: (Int) -> Int) : FrameLayout(ct
         front.animate().alpha(0f).setStartDelay(300).setDuration(400).start()
         front = next
 
-        if (item.logo != null) {
+        val lg = item.logo
+        if (lg != null) {
             logo.visibility = VISIBLE
             name.visibility = GONE
-            ShelfImages.load(item.logo, dp(360), logo)
+            ShelfImages.load(lg, dp(360), logo)
         } else {
             logo.visibility = GONE
             name.visibility = VISIBLE
