@@ -82,6 +82,8 @@ class MainActivity : Activity() {
     private lateinit var bg: BackgroundView
     private lateinit var backdrop: GlassBackdrop
     private lateinit var shelf: TopShelfView
+    private lateinit var immersive: ImmersiveView
+    private var immersiveOn = false
     private val adapter = AppsAdapter()
     private var apps: List<AppEntry> = emptyList()
     private var items: List<Item> = emptyList()
@@ -111,6 +113,16 @@ class MainActivity : Activity() {
         root.addView(bg, FrameLayout.LayoutParams(MATCH, MATCH))
         backdrop = GlassBackdrop(bg)
         shelf = TopShelfView(this, { dp(it) }, cardW)
+        immersive = ImmersiveView(this) { dp(it) }
+        root.addView(immersive, FrameLayout.LayoutParams(MATCH, MATCH))
+        shelf.onItemFocus = { item, index, count ->
+            if (item != null) {
+                enterImmersive(item)
+                immersive.setPage(index, count)
+            } else {
+                exitImmersive()
+            }
+        }
 
         rv = RecyclerView(this)
         rv.clipChildren = false
@@ -168,6 +180,44 @@ class MainActivity : Activity() {
         super.onStop()
     }
 
+    /**
+     * Titlul selectat in randul de sus umple ecranul; jos ramane doar bara cu aplicatii (dock),
+     * restul (ceasul, randul de carduri, lista de aplicatii) dispare. Stanga/dreapta schimba titlul.
+     */
+    private fun enterImmersive(item: ShelfItem) {
+        immersive.show(item)
+        if (immersiveOn) return
+        // unde e acum marginea de jos a dock-ului
+        var dockBottom = -1f
+        for (i in 0 until rv.childCount) {
+            val c = rv.getChildAt(i)
+            if (rv.getChildViewHolder(c).itemViewType == T_FAV) dockBottom = maxOf(dockBottom, c.bottom.toFloat())
+        }
+        if (dockBottom < 0f) return
+        immersiveOn = true
+        immersive.open()
+        val target = rv.height - dp(30) - dockBottom
+        val dockH = rv.height - (dockBottom + target - cardH - dp(40))
+        immersive.setDotsBottom(dockH.toInt() + dp(18))
+        val ease = PathInterpolator(0.23f, 1f, 0.32f, 1f)
+        rv.animate().translationY(target).setDuration(480).setInterpolator(ease).start()
+        for (i in 0 until rv.childCount) {
+            val c = rv.getChildAt(i)
+            if (rv.getChildViewHolder(c).itemViewType != T_FAV) c.animate().alpha(0f).setDuration(220).start()
+        }
+        rv.invalidate()
+    }
+
+    private fun exitImmersive() {
+        if (!immersiveOn) return
+        immersiveOn = false
+        immersive.close()
+        shelf.setChromeVisible(true)
+        rv.animate().translationY(0f).setDuration(420).setInterpolator(PathInterpolator(0.23f, 1f, 0.32f, 1f)).start()
+        for (i in 0 until rv.childCount) rv.getChildAt(i).animate().alpha(1f).setDuration(300).start()
+        rv.invalidate()
+    }
+
     private fun refreshGlass() {
         rv.invalidate()
         for (i in 0 until rv.childCount) {
@@ -187,6 +237,7 @@ class MainActivity : Activity() {
     }
 
     private fun goHome() {
+        exitImmersive()
         if (items.size < 2) return
         rv.scrollToPosition(0)
         focusPosition(1)

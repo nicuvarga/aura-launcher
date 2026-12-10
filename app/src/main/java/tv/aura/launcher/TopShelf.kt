@@ -31,7 +31,14 @@ import java.net.URL
 import java.util.concurrent.Executors
 
 /** Un card din rândul de sus: imagine lata, titlu si ce se deschide la apasare. */
-class ShelfItem(val title: String, val image: String?, val logo: String?, val open: Intent)
+class ShelfItem(
+    val title: String,
+    val image: String?,
+    val logo: String?,
+    val open: Intent,
+    val meta: String = "",
+    val description: String = ""
+)
 
 /**
  * Surse de continut pentru rândul de sus, per aplicatie.
@@ -88,7 +95,15 @@ object ShelfProviders {
                 else Intent(launch).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 val bg = m.optString("background").ifEmpty { m.optString("poster") }.ifEmpty { null }
                 val logo = m.optString("logo").ifEmpty { null }
-                out.add(ShelfItem(name, bg, logo, open))
+                val bits = ArrayList<String>()
+                m.optString("releaseInfo").takeIf { it.isNotEmpty() }?.let { bits.add(it) }
+                m.optString("imdbRating").takeIf { it.isNotEmpty() }?.let { bits.add("IMDb $it") }
+                m.optJSONArray("genres")?.let { g ->
+                    val gs = (0 until minOf(g.length(), 3)).map { g.optString(it) }.filter { it.isNotEmpty() }
+                    if (gs.isNotEmpty()) bits.add(gs.joinToString(", "))
+                }
+                bits.add(if (type == "movie") "Film" else "Serial")
+                out.add(ShelfItem(name, bg, logo, open, bits.joinToString("  ·  "), m.optString("description")))
             }
             return out
         }
@@ -112,8 +127,9 @@ object ShelfImages {
     }
 
     fun load(url: String, maxW: Int, target: ImageView) {
-        target.tag = url
-        cache.get(url)?.let {
+        val key = "$url@$maxW"
+        target.tag = key
+        cache.get(key)?.let {
             target.setImageBitmap(it)
             return
         }
@@ -132,9 +148,9 @@ object ShelfImages {
             } catch (t: Throwable) {
                 null
             }
-            if (bmp != null) cache.put(url, bmp)
+            if (bmp != null) cache.put(key, bmp)
             main.post {
-                if (target.tag == url && bmp != null) {
+                if (target.tag == key && bmp != null) {
                     target.alpha = 0f
                     target.setImageBitmap(bmp)
                     target.animate().alpha(1f).setDuration(260).start()
@@ -151,7 +167,18 @@ object ShelfImages {
 class TopShelfView(ctx: Context, private val dp: (Int) -> Int, private val cardW: Int) : LinearLayout(ctx) {
 
     private val title = TextView(ctx)
-    private val list = RecyclerView(ctx)
+    val list = RecyclerView(ctx)
+    private val topRow = LinearLayout(ctx)
+
+    /** Titlul selectat in rand, pozitia lui si cate sunt (null = focusul a iesit din rand). */
+    var onItemFocus: ((ShelfItem?, Int, Int) -> Unit)? = null
+
+    /** Ceasul si eticheta se ascund in modul imersiv. */
+    fun setChromeVisible(v: Boolean) {
+        val a = if (v) 1f else 0f
+        topRow.animate().alpha(a).setDuration(240).start()
+        title.animate().alpha(a).setDuration(240).start()
+    }
     private val hero = FrameLayout(ctx)
     private val heroGlyph = ImageView(ctx)
     private val heroName = TextView(ctx)
@@ -168,7 +195,7 @@ class TopShelfView(ctx: Context, private val dp: (Int) -> Int, private val cardW
         clipToPadding = false
         setPadding(dp(9), dp(22), 0, dp(14))
 
-        val top = LinearLayout(ctx)
+        val top = topRow
         top.orientation = HORIZONTAL
         top.gravity = Gravity.CENTER_VERTICAL
         val clock = TextClock(ctx)
@@ -317,6 +344,13 @@ class TopShelfView(ctx: Context, private val dp: (Int) -> Int, private val cardW
 
             val vh = CardVH(box, img, name, logo)
             box.setOnFocusChangeListener { _, has ->
+                if (has) {
+                    val p = vh.bindingAdapterPosition
+                    if (p in items.indices) onItemFocus?.invoke(items[p], p, items.size)
+                } else {
+                    // intre doua carduri focusul trece scurt prin nimic: verificam dupa un cadru
+                    main.post { if (!list.hasFocus()) onItemFocus?.invoke(null, -1, 0) }
+                }
                 card.foreground = if (has) ring else null
                 card.animate().scaleX(if (has) 1.08f else 1f).scaleY(if (has) 1.08f else 1f)
                     .translationZ(if (has) dp(16).toFloat() else 0f)
@@ -350,5 +384,155 @@ class TopShelfView(ctx: Context, private val dp: (Int) -> Int, private val cardW
                 holder.name.visibility = View.VISIBLE
             }
         }
+    }
+}
+
+
+/**
+ * Modul imersiv: imaginea titlului selectat pe tot ecranul (cu zoom lent), plus logo/titlu,
+ * an, nota, genuri si descriere, ca pe Apple TV. Doua imagini pentru trecere lina intre titluri.
+ */
+class ImmersiveView(ctx: Context, private val dp: (Int) -> Int) : FrameLayout(ctx) {
+    private val artA = ImageView(ctx)
+    private val artB = ImageView(ctx)
+    private var front = artA
+    private val logo = ImageView(ctx)
+    private val name = TextView(ctx)
+    private val meta = TextView(ctx)
+    private val desc = TextView(ctx)
+    private val info = LinearLayout(ctx)
+    private var current: ShelfItem? = null
+    private val screenW = ctx.resources.displayMetrics.widthPixels
+    private val dots = LinearLayout(ctx)
+    private val hint = TextView(ctx)
+
+    init {
+        alpha = 0f
+        visibility = GONE
+        setBackgroundColor(Color.BLACK)
+        for (v in listOf(artA, artB)) {
+            v.scaleType = ImageView.ScaleType.CENTER_CROP
+            v.alpha = 0f
+            addView(v, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
+        // umbre pentru lizibilitate: stanga (text) si jos (randul de titluri)
+        val left = View(ctx)
+        left.background = GradientDrawable(
+            GradientDrawable.Orientation.LEFT_RIGHT,
+            intArrayOf(Color.argb(200, 0, 0, 0), Color.argb(90, 0, 0, 0), Color.TRANSPARENT)
+        )
+        addView(left, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        val bottom = View(ctx)
+        bottom.background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, Color.argb(220, 0, 0, 0))
+        )
+        addView(bottom, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+
+        info.orientation = LinearLayout.VERTICAL
+        logo.scaleType = ImageView.ScaleType.FIT_START
+        logo.adjustViewBounds = true
+        info.addView(logo, LinearLayout.LayoutParams(dp(360), dp(110)))
+        name.textSize = 40f
+        name.setTextColor(Color.WHITE)
+        name.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        name.maxLines = 2
+        info.addView(name)
+        meta.textSize = 14f
+        meta.setTextColor(Color.argb(210, 255, 255, 255))
+        meta.setPadding(0, dp(12), 0, dp(8))
+        info.addView(meta)
+        desc.textSize = 15f
+        desc.setTextColor(Color.argb(225, 255, 255, 255))
+        desc.maxLines = 3
+        desc.ellipsize = TextUtils.TruncateAt.END
+        desc.setLineSpacing(0f, 1.15f)
+        info.addView(desc, LinearLayout.LayoutParams(dp(440), LinearLayout.LayoutParams.WRAP_CONTENT))
+        addView(info, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
+            leftMargin = dp(53); topMargin = dp(56)
+        })
+
+        // puncte de pagina + indiciu, deasupra barei cu aplicatii
+        dots.orientation = LinearLayout.HORIZONTAL
+        dots.gravity = Gravity.CENTER
+        addView(dots, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+        hint.text = "OK deschide  ·  ◀ ▶ alte titluri  ·  ▼ aplicații"
+        hint.textSize = 12f
+        hint.setTextColor(Color.argb(150, 255, 255, 255))
+        info.addView(hint, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(16)
+        })
+    }
+
+    /** Cat de sus stau punctele (deasupra barei cu aplicatii). */
+    fun setDotsBottom(px: Int) {
+        (dots.layoutParams as LayoutParams).bottomMargin = px
+        dots.requestLayout()
+    }
+
+    fun setPage(index: Int, count: Int) {
+        if (dots.childCount != count) {
+            dots.removeAllViews()
+            for (i in 0 until count) {
+                val d = View(context)
+                d.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) }
+                dots.addView(d, LinearLayout.LayoutParams(dp(6), dp(6)).apply { leftMargin = dp(4); rightMargin = dp(4) })
+            }
+        }
+        for (i in 0 until dots.childCount) {
+            val d = dots.getChildAt(i)
+            val on = i == index
+            d.animate().alpha(if (on) 1f else 0.35f).scaleX(if (on) 1.35f else 1f).scaleY(if (on) 1.35f else 1f)
+                .setDuration(200).start()
+        }
+    }
+
+    fun open() {
+        visibility = VISIBLE
+        animate().alpha(1f).setDuration(380).setInterpolator(PathInterpolator(0.23f, 1f, 0.32f, 1f)).start()
+    }
+
+    fun close() {
+        current = null
+        animate().alpha(0f).setDuration(300).withEndAction { visibility = GONE }.start()
+    }
+
+    fun show(item: ShelfItem) {
+        if (item === current) return
+        current = item
+        // imaginea noua intra peste cea veche, cu un zoom lent ca la Apple TV
+        val next = if (front === artA) artB else artA
+        next.animate().cancel()
+        next.alpha = 0f
+        next.scaleX = 1.06f
+        next.scaleY = 1.06f
+        if (item.image != null) ShelfImages.load(item.image, screenW, next) else next.setImageDrawable(null)
+        next.bringToFront()
+        // umbrele si textul raman deasupra imaginilor
+        for (i in 0 until childCount) {
+            val c = getChildAt(i)
+            if (c !== artA && c !== artB) c.bringToFront()
+        }
+        next.animate().alpha(1f).setDuration(520).start()
+        next.animate().scaleX(1f).scaleY(1f).setDuration(9000).start()
+        front.animate().alpha(0f).setStartDelay(300).setDuration(400).start()
+        front = next
+
+        if (item.logo != null) {
+            logo.visibility = VISIBLE
+            name.visibility = GONE
+            ShelfImages.load(item.logo, dp(360), logo)
+        } else {
+            logo.visibility = GONE
+            name.visibility = VISIBLE
+            name.text = item.title
+        }
+        meta.text = item.meta
+        desc.text = item.description
+        desc.visibility = if (item.description.isEmpty()) GONE else VISIBLE
+        info.alpha = 0f
+        info.translationY = dp(8).toFloat()
+        info.animate().alpha(1f).translationY(0f).setStartDelay(120).setDuration(360)
+            .setInterpolator(PathInterpolator(0.23f, 1f, 0.32f, 1f)).start()
     }
 }
