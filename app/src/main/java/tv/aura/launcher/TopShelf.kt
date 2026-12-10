@@ -425,7 +425,7 @@ class ImmersiveView(ctx: Context, private val dp: (Int) -> Int) : FrameLayout(ct
         val bottom = View(ctx)
         bottom.background = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, Color.argb(220, 0, 0, 0))
+            intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, Color.argb(130, 0, 0, 0), Color.argb(235, 0, 0, 0))
         )
         addView(bottom, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 

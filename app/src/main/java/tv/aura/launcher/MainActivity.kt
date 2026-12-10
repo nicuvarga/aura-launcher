@@ -84,6 +84,8 @@ class MainActivity : Activity() {
     private lateinit var shelf: TopShelfView
     private lateinit var immersive: ImmersiveView
     private var immersiveOn = false
+    private val autoHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val autoAdvance = Runnable { advanceShelf() }
     private val adapter = AppsAdapter()
     private var apps: List<AppEntry> = emptyList()
     private var items: List<Item> = emptyList()
@@ -119,6 +121,7 @@ class MainActivity : Activity() {
             if (item != null) {
                 enterImmersive(item)
                 immersive.setPage(index, count)
+                scheduleAdvance()
             } else {
                 exitImmersive()
             }
@@ -187,18 +190,23 @@ class MainActivity : Activity() {
     private fun enterImmersive(item: ShelfItem) {
         immersive.show(item)
         if (immersiveOn) return
-        // unde e acum marginea de jos a dock-ului
+        // unde sunt acum marginile dock-ului
+        var dockTop = Float.MAX_VALUE
         var dockBottom = -1f
         for (i in 0 until rv.childCount) {
             val c = rv.getChildAt(i)
-            if (rv.getChildViewHolder(c).itemViewType == T_FAV) dockBottom = maxOf(dockBottom, c.bottom.toFloat())
+            if (rv.getChildViewHolder(c).itemViewType == T_FAV) {
+                dockTop = minOf(dockTop, c.top.toFloat())
+                dockBottom = maxOf(dockBottom, c.bottom.toFloat())
+            }
         }
         if (dockBottom < 0f) return
         immersiveOn = true
         immersive.open()
         val target = rv.height - dp(30) - dockBottom
-        val dockH = rv.height - (dockBottom + target - cardH - dp(40))
-        immersive.setDotsBottom(dockH.toInt() + dp(18))
+        // punctele stau chiar deasupra barei mutate, cu loc pentru panoul de sticla si placa marita
+        val dockTopOnScreen = dockTop + target - dp(8)
+        immersive.setDotsBottom((rv.height - dockTopOnScreen).toInt() + dp(22))
         val ease = PathInterpolator(0.23f, 1f, 0.32f, 1f)
         rv.animate().translationY(target).setDuration(480).setInterpolator(ease).start()
         for (i in 0 until rv.childCount) {
@@ -208,7 +216,37 @@ class MainActivity : Activity() {
         rv.invalidate()
     }
 
+    /** In modul imersiv, daca nu apesi nimic, titlurile trec singure la 8 secunde. */
+    private fun scheduleAdvance() {
+        autoHandler.removeCallbacks(autoAdvance)
+        if (immersiveOn) autoHandler.postDelayed(autoAdvance, 8_000L)
+    }
+
+    private fun advanceShelf() {
+        if (!immersiveOn) return
+        val list = shelf.list
+        val focused = list.focusedChild ?: return
+        val pos = list.getChildAdapterPosition(focused)
+        val count = list.adapter?.itemCount ?: 0
+        if (pos < 0 || count < 2) return
+        val next = (pos + 1) % count
+        list.scrollToPosition(next)
+        list.post { list.findViewHolderForAdapterPosition(next)?.itemView?.requestFocus() }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // orice apasare reporneste numaratoarea, ca sa nu sara titlul cand te uiti la el
+        if (immersiveOn && event.action == KeyEvent.ACTION_DOWN) scheduleAdvance()
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onPause() {
+        autoHandler.removeCallbacks(autoAdvance)
+        super.onPause()
+    }
+
     private fun exitImmersive() {
+        autoHandler.removeCallbacks(autoAdvance)
         if (!immersiveOn) return
         immersiveOn = false
         immersive.close()
