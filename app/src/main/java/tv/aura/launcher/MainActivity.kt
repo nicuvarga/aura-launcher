@@ -80,6 +80,7 @@ class MainActivity : Activity() {
 
     private lateinit var rv: RecyclerView
     private lateinit var bg: BackgroundView
+    private lateinit var backdrop: GlassBackdrop
     private val adapter = AppsAdapter()
     private var apps: List<AppEntry> = emptyList()
     private var items: List<Item> = emptyList()
@@ -107,6 +108,7 @@ class MainActivity : Activity() {
         val root = FrameLayout(this)
         bg = BackgroundView(this)
         root.addView(bg, FrameLayout.LayoutParams(MATCH, MATCH))
+        backdrop = GlassBackdrop(bg)
 
         rv = RecyclerView(this)
         rv.clipChildren = false
@@ -125,6 +127,13 @@ class MainActivity : Activity() {
         rv.addItemDecoration(GlassDockDecoration())
         rv.adapter = adapter
         root.addView(rv, FrameLayout.LayoutParams(MATCH, MATCH))
+        // sticla trebuie redesenata cand se schimba fundalul din spate sau cand se misca lista
+        backdrop.onUpdated = { refreshGlass() }
+        rv.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                refreshGlass()
+            }
+        })
 
         setContentView(root)
 
@@ -148,11 +157,21 @@ class MainActivity : Activity() {
         super.onStart()
         bg.reload(wallpaperDir(), prefs.getString("bg", "auto") ?: "auto")
         bg.start()
+        backdrop.start()
     }
 
     override fun onStop() {
+        backdrop.stop()
         bg.stop()
         super.onStop()
+    }
+
+    private fun refreshGlass() {
+        rv.invalidate()
+        for (i in 0 until rv.childCount) {
+            val vh = rv.getChildViewHolder(rv.getChildAt(i))
+            if (vh is AppVH) vh.art.invalidate()
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -505,7 +524,7 @@ class MainActivity : Activity() {
                 }
             }
             art.clipToOutline = true
-            val glass = GlassTileDrawable(radius, resources.displayMetrics.density)
+            val glass = GlassTileDrawable(radius, resources.displayMetrics.density, art, backdrop)
             art.background = glass
             art.scaleType = ImageView.ScaleType.FIT_CENTER
             art.setPadding((cardW * 0.17f).toInt(), (cardH * 0.24f).toInt(), (cardW * 0.17f).toInt(), (cardH * 0.24f).toInt())
@@ -594,7 +613,18 @@ class MainActivity : Activity() {
                 true
             }
             box.setOnKeyListener { _, keyCode, event ->
-                if (keyCode == KeyEvent.KEYCODE_MENU && event.action == KeyEvent.ACTION_UP) {
+                val ok = keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER
+                if (ok && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    // apasare: sticla se lateste si se turteste, ca un strop
+                    art.animate().scaleX(1.13f * 1.07f).scaleY(1.13f * 0.93f)
+                        .setDuration(110).setInterpolator(PathInterpolator(0.23f, 1f, 0.32f, 1f)).start()
+                    false
+                } else if (ok && event.action == KeyEvent.ACTION_UP) {
+                    // eliberare: revine cu un mic resort
+                    art.animate().scaleX(1.13f).scaleY(1.13f)
+                        .setDuration(320).setInterpolator(OvershootInterpolator(2.2f)).start()
+                    false
+                } else if (keyCode == KeyEvent.KEYCODE_MENU && event.action == KeyEvent.ACTION_UP) {
                     val app = appAt(vh.bindingAdapterPosition)
                     if (app != null) showMenu(app)
                     true
@@ -644,6 +674,12 @@ class MainActivity : Activity() {
     inner class GlassDockDecoration : RecyclerView.ItemDecoration() {
         private val painter = LiquidGlassPainter(resources.displayMetrics.density)
         private val r = RectF()
+        private val loc = IntArray(2)
+        // card de sticla peste o poza: margine ingusta, refractie moderata (valorile din skill)
+        private val optics = GlassOpticsParams(
+            refraction = 13f, bezel = 0.3f, chroma = 0.1f, specular = 0.5f, specularWidth = 1.5f,
+            tint = Color.argb(40, 6, 8, 14)
+        )
 
         override fun onDraw(c: Canvas, parent: RecyclerView, state: RecyclerView.State) {
             var found = false
@@ -673,7 +709,8 @@ class MainActivity : Activity() {
                 bottom + dp(8)
             )
             val rad = dp(26).toFloat()
-            painter.draw(c, r, rad, 0f)
+            parent.getLocationInWindow(loc)
+            painter.draw(c, r, rad, optics, backdrop, loc[0] + r.left, loc[1] + r.top, 1f, 0f)
         }
     }
 }

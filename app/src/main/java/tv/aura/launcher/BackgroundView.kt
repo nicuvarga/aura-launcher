@@ -77,6 +77,9 @@ class BackgroundView(context: Context) : FrameLayout(context), TextureView.Surfa
         addView(scrim, lp())
     }
 
+    /** Straturile fundalului, de jos in sus, pentru copia folosita de sticla. */
+    fun layersForGlass(): List<View> = listOf(aurora, video, imgA, imgB, scrim)
+
     fun hasMedia(): Boolean = media.isNotEmpty()
 
     /** mode: "auto" = poze/video din folder (daca exista), altfel numele unei teme animate. */

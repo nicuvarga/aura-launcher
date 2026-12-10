@@ -1,0 +1,481 @@
+package tv.aura.launcher
+
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.drawable.Drawable
+import android.os.Build
+import android.view.Choreographer
+import android.view.View
+import kotlin.math.PI
+import kotlin.math.asin
+import kotlin.math.atan
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.tan
+
+/**
+ * Liquid glass pentru Android TV, dupa modelul optic din skill-ul liquid-glass-web:
+ * sticla nu doar blureaza, ci ÎNDOAIE fundalul. Fundalul e al nostru (poze, video, aurora),
+ * deci il copiem la rezolutie mica ("backdrop copy") si fiecare placa il redeseneaza
+ * printr-o lentila: plata in centru, cu refractie puternica pe margine, franja de culoare
+ * la focus, reflexie directionala (lumina din stanga-sus) si o nuanta pentru contrast.
+ */
+
+/** Optica lentilei: profilul suprafetei, refractia, distanta semnata si normala. */
+object GlassOptics {
+    private val tables = HashMap<String, FloatArray>()
+
+    /** Cat de mult se indoaie lumina la adancimea s in banda curbata (0 = margine, 1 = centru plat). */
+    fun profile(curvature: Float, ior: Float): FloatArray {
+        val key = "$curvature|$ior"
+        tables[key]?.let { return it }
+        val n = 256
+        val t = FloatArray(n + 1)
+        var mx = 0f
+        for (i in 0..n) {
+            val s = min(i.toFloat() / n, 1f - 1e-6f)
+            val a = (1f - s).pow(curvature)
+            val slope = (1f - s).pow(curvature - 1f) * max(1f - a, 1e-9f).pow(1f / curvature - 1f)
+            val theta = atan(slope)
+            val refracted = asin(sin(theta) / ior)
+            val bend = tan(theta - refracted)
+            t[i] = bend
+            if (bend > mx) mx = bend
+        }
+        for (i in 0..n) t[i] /= if (mx > 0f) mx else 1f
+        t[n] = 0f
+        tables[key] = t
+        return t
+    }
+
+    /**
+     * Pentru punctul (x, y) dintr-un dreptunghi rotunjit w x h cu raza r:
+     * out[0] = distanta semnata (negativa inauntru), out[1], out[2] = normala spre exterior.
+     */
+    fun sdf(x: Float, y: Float, w: Float, h: Float, r: Float, out: FloatArray) {
+        val hw = w / 2f
+        val hh = h / 2f
+        val px = x - hw
+        val py = y - hh
+        val sx = if (px < 0f) -1f else 1f
+        val sy = if (py < 0f) -1f else 1f
+        val qx = kotlin.math.abs(px) - (hw - r)
+        val qy = kotlin.math.abs(py) - (hh - r)
+        val ox = max(qx, 0f)
+        val oy = max(qy, 0f)
+        val corner = hypot(ox, oy)
+        out[0] = corner + min(max(qx, qy), 0f) - r
+        if (qx > 0f && qy > 0f && corner > 0f) {
+            out[1] = sx * ox / corner
+            out[2] = sy * oy / corner
+        } else if (qx > qy) {
+            out[1] = sx
+            out[2] = 0f
+        } else {
+            out[1] = 0f
+            out[2] = sy
+        }
+    }
+
+    /** Masca reflexiei de pe margine: linie clara + stralucire, mai puternica spre lumina. */
+    fun highlight(w: Int, h: Int, r: Float, rimWidth: Float, lightAngleDeg: Float): Bitmap {
+        val bmp = Bitmap.createBitmap(max(1, w), max(1, h), Bitmap.Config.ARGB_8888)
+        val px = IntArray(bmp.width * bmp.height)
+        val ang = (lightAngleDeg * PI / 180.0).toFloat()
+        val lx = cos(ang)
+        val ly = sin(ang)
+        val o = FloatArray(3)
+        for (j in 0 until bmp.height) for (i in 0 until bmp.width) {
+            sdf(i + 0.5f, j + 0.5f, w.toFloat(), h.toFloat(), r, o)
+            val d = o[0]
+            val cover = (0.5f - d).coerceIn(0f, 1f)
+            if (cover <= 0f) continue
+            val inset = max(0f, -d)
+            val crisp = max(0f, 1f - inset / rimWidth)
+            val glow = max(0f, 1f - inset / (rimWidth * 5f))
+            val rim = crisp * crisp + 0.3f * glow * glow
+            val facing = o[1] * lx + o[2] * ly
+            val shade = 0.12f + 0.88f * (if (facing > 0f) facing else -0.4f * facing)
+            val a = (min(1f, rim * shade) * cover * 255f).roundToInt()
+            if (a > 0) px[j * bmp.width + i] = (a shl 24) or 0xFFFFFF
+        }
+        bmp.setPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+        return bmp
+    }
+}
+
+/**
+ * Copia mica a fundalului (1/4 din rezolutie), refacuta de ~30 de ori pe secunda.
+ * Placile de sticla o citesc ca sa stie ce se afla in spatele lor.
+ */
+class GlassBackdrop(private val bg: BackgroundView) : Choreographer.FrameCallback {
+    companion object {
+        const val DOWNSCALE = 4
+    }
+
+    var bitmap: Bitmap? = null
+        private set
+    var scale = 1f / DOWNSCALE
+        private set
+    var version = 0
+        private set
+
+    /** Apelat dupa fiecare actualizare, ca placile vizibile sa se redeseneze. */
+    var onUpdated: (() -> Unit)? = null
+
+    private var canvas: Canvas? = null
+    private var running = false
+    private var frame = 0
+    private val videoPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private var videoFrame: Bitmap? = null
+    private val bgLoc = IntArray(2)
+
+    fun start() {
+        if (running) return
+        running = true
+        Choreographer.getInstance().postFrameCallback(this)
+    }
+
+    fun stop() {
+        running = false
+        Choreographer.getInstance().removeFrameCallback(this)
+    }
+
+    /** Pozitia fundalului in fereastra (coordonatele copiei sunt relative la el). */
+    fun origin(out: IntArray) {
+        bg.getLocationInWindow(bgLoc)
+        out[0] = bgLoc[0]
+        out[1] = bgLoc[1]
+    }
+
+    override fun doFrame(frameTimeNanos: Long) {
+        if (!running) return
+        frame++
+        if (frame % 2 == 0) {
+            try {
+                capture()
+                onUpdated?.invoke()
+            } catch (t: Throwable) {
+                // o copie ratata nu trebuie sa opreasca launcher-ul
+            }
+        }
+        Choreographer.getInstance().postFrameCallback(this)
+    }
+
+    private fun capture() {
+        val w = bg.width
+        val h = bg.height
+        if (w <= 0 || h <= 0) return
+        val bw = max(1, w / DOWNSCALE)
+        val bh = max(1, h / DOWNSCALE)
+        var b = bitmap
+        if (b == null || b.width != bw || b.height != bh) {
+            b = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+            bitmap = b
+            canvas = Canvas(b)
+        }
+        scale = bw.toFloat() / w
+        val c = canvas ?: return
+        c.drawColor(Color.BLACK, PorterDuff.Mode.SRC)
+        for (layer in bg.layersForGlass()) {
+            if (layer.alpha <= 0.01f || layer.visibility != View.VISIBLE) continue
+            if (layer is android.view.TextureView) {
+                var f = videoFrame
+                if (f == null || f.width != bw || f.height != bh) {
+                    f = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+                    videoFrame = f
+                }
+                if (!layer.isAvailable) continue
+                layer.getBitmap(f)
+                videoPaint.alpha = (layer.alpha * 255f).roundToInt()
+                c.drawBitmap(f, 0f, 0f, videoPaint)
+                continue
+            }
+            c.save()
+            c.scale(scale, scale)
+            c.translate(layer.left.toFloat(), layer.top.toFloat())
+            c.concat(layer.matrix)
+            if (layer.alpha < 0.99f) {
+                c.saveLayerAlpha(0f, 0f, layer.width.toFloat(), layer.height.toFloat(), (layer.alpha * 255f).roundToInt())
+            }
+            layer.draw(c)
+            c.restore()
+            if (layer.alpha < 0.99f) c.restore()
+        }
+        version++
+    }
+}
+
+/** Parametrii optici (valorile de pornire din skill, convertite in dp). */
+class GlassOpticsParams(
+    val refraction: Float,
+    val bezel: Float,
+    val curvature: Float = 4f,
+    val ior: Float = 1.5f,
+    val chroma: Float,
+    val specular: Float,
+    val specularWidth: Float,
+    val lightAngle: Float = -120f,
+    val tint: Int
+)
+
+/**
+ * Deseneaza o suprafata de sticla intr-un dreptunghi oarecare al unui canvas.
+ * Folosit de placile aplicatiilor si de dock.
+ */
+class LiquidGlassPainter(private val density: Float) {
+    companion object {
+        private const val NX = 24
+        private const val NY = 16
+    }
+
+    private val verts = FloatArray(NX * NY * 2)
+    private val texs = FloatArray(NX * NY * 2)
+    private val offs = FloatArray(NX * NY * 2) // deplasarea spre interior, in px locali, pentru refractie 1
+    private val indices: ShortArray = ShortArray((NX - 1) * (NY - 1) * 6).also { idx ->
+        var k = 0
+        for (j in 0 until NY - 1) for (i in 0 until NX - 1) {
+            val a = (j * NX + i).toShort()
+            val b = (j * NX + i + 1).toShort()
+            val c = ((j + 1) * NX + i).toShort()
+            val d = ((j + 1) * NX + i + 1).toShort()
+            idx[k++] = a; idx[k++] = b; idx[k++] = c
+            idx[k++] = b; idx[k++] = d; idx[k++] = c
+        }
+    }
+    private var meshKey = ""
+
+    private val glass = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val channel = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.ADD)
+    }
+    private val keepR = ColorMatrixColorFilter(ColorMatrix(floatArrayOf(1f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 1f, 0f)))
+    private val keepG = ColorMatrixColorFilter(ColorMatrix(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 1f, 0f)))
+    private val keepB = ColorMatrixColorFilter(ColorMatrix(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f)))
+    private val tint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val body = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val shine = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val fallback = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val clip = Path()
+    private var shader: BitmapShader? = null
+    private var shaderBitmap: Bitmap? = null
+    private var highlight: Bitmap? = null
+    private var highlightKey = ""
+    private val shaderMatrix = android.graphics.Matrix()
+
+    /**
+     * rect: unde se deseneaza, in coordonatele canvas-ului.
+     * screenX/screenY/screenScale: unde ajunge coltul rect-ului in fereastra si cat e marit
+     * (ca sa stim ce bucata din fundal se afla in spate).
+     */
+    fun draw(
+        c: Canvas,
+        rect: RectF,
+        radius: Float,
+        p: GlassOpticsParams,
+        backdrop: GlassBackdrop?,
+        screenX: Float,
+        screenY: Float,
+        screenScale: Float,
+        focus: Float
+    ) {
+        val w = rect.width()
+        val h = rect.height()
+        if (w < 2f || h < 2f) return
+        val r = min(radius, min(w, h) / 2f)
+        clip.reset()
+        clip.addRoundRect(rect, r, r, Path.Direction.CW)
+
+        val snap = backdrop?.bitmap
+        val canRefract = snap != null && Build.VERSION.SDK_INT >= 29
+        if (canRefract && snap != null) {
+            buildMesh(w, h, r, p)
+            if (shaderBitmap !== snap) {
+                shader = BitmapShader(snap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+                shaderBitmap = snap
+            }
+            val origin = IntArray(2)
+            backdrop!!.origin(origin)
+            val s = backdrop.scale
+            val refr = p.refraction * density
+
+            c.save()
+            c.clipPath(clip)
+            // 1. fundalul refractat (centrul plat il arata aproape neschimbat)
+            fillVerts(rect, w, h)
+            if (p.chroma > 0.01f && focus > 0.02f) {
+                // franja de culoare: albastrul se indoaie mai mult decat rosul
+                val layer = c.saveLayer(rect, null)
+                c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                val ch = p.chroma * focus
+                drawPass(c, keepR, refr, screenX, screenY, screenScale, origin, s, rect)
+                drawPass(c, keepG, refr * (1f + ch * 0.5f), screenX, screenY, screenScale, origin, s, rect)
+                drawPass(c, keepB, refr * (1f + ch), screenX, screenY, screenScale, origin, s, rect)
+                c.restoreToCount(layer)
+            } else {
+                fillTexs(refr, screenX, screenY, screenScale, origin, s, rect)
+                glass.shader = shader
+                glass.colorFilter = null
+                c.drawVertices(
+                    Canvas.VertexMode.TRIANGLES, verts.size, verts, 0, texs, 0,
+                    null, 0, indices, 0, indices.size, glass
+                )
+            }
+            c.restore()
+        } else {
+            // fara copie a fundalului (sau Android vechi): sticla fumurie simpla
+            fallback.color = Color.argb(70, 255, 255, 255)
+            c.drawPath(clip, fallback)
+        }
+
+        // 2. nuanta: contrastul pentru logo-urile albe vine din ea, nu din noroc
+        tint.color = p.tint
+        c.drawPath(clip, tint)
+
+        // 3. grosimea sticlei: o urma de alb sus, aproape nimic jos
+        body.shader = LinearGradient(
+            0f, rect.top, 0f, rect.bottom,
+            Color.argb((22 + 22 * focus).roundToInt(), 255, 255, 255), Color.TRANSPARENT, Shader.TileMode.CLAMP
+        )
+        c.drawPath(clip, body)
+
+        // 4. reflexia de pe margine, directionala
+        val hw = w.roundToInt()
+        val hh = h.roundToInt()
+        val key = "$hw|$hh|$r|${p.specularWidth}|${p.lightAngle}"
+        if (highlight == null || key != highlightKey) {
+            highlight = GlassOptics.highlight(hw, hh, r, p.specularWidth * density, p.lightAngle)
+            highlightKey = key
+        }
+        shine.alpha = (255f * min(1f, p.specular * (1f + 0.6f * focus))).roundToInt()
+        c.drawBitmap(highlight!!, rect.left, rect.top, shine)
+    }
+
+    private fun drawPass(
+        c: Canvas, filter: ColorFilter, refr: Float, sx: Float, sy: Float, ss: Float,
+        origin: IntArray, s: Float, rect: RectF
+    ) {
+        fillTexs(refr, sx, sy, ss, origin, s, rect)
+        channel.shader = shader
+        channel.colorFilter = filter
+        c.drawVertices(
+            Canvas.VertexMode.TRIANGLES, verts.size, verts, 0, texs, 0,
+            null, 0, indices, 0, indices.size, channel
+        )
+    }
+
+    /** Grila densa langa margine (acolo se indoaie lumina), rara in centru. */
+    private fun gridPos(t: Float): Float = (0.5f - 0.5f * cos(PI.toFloat() * t))
+
+    private fun buildMesh(w: Float, h: Float, r: Float, p: GlassOpticsParams) {
+        val key = "$w|$h|$r|${p.bezel}|${p.curvature}|${p.ior}"
+        if (key == meshKey) return
+        meshKey = key
+        val table = GlassOptics.profile(p.curvature, p.ior)
+        val n = table.size - 1
+        val band = max(0.5f, p.bezel * min(w, h) / 2f)
+        val o = FloatArray(3)
+        for (j in 0 until NY) for (i in 0 until NX) {
+            val x = gridPos(i / (NX - 1f)) * w
+            val y = gridPos(j / (NY - 1f)) * h
+            GlassOptics.sdf(x, y, w, h, r, o)
+            val inset = max(0f, -o[0])
+            val sDepth = inset / band
+            val m = if (sDepth >= 1f) 0f else table[min(n, (sDepth * n).roundToInt())]
+            val k = (j * NX + i) * 2
+            // lentila convexa: pe margine citeste de mai spre interior (normala spre interior = -n)
+            offs[k] = -o[1] * m
+            offs[k + 1] = -o[2] * m
+        }
+    }
+
+    private fun fillVerts(rect: RectF, w: Float, h: Float) {
+        for (j in 0 until NY) for (i in 0 until NX) {
+            val k = (j * NX + i) * 2
+            verts[k] = rect.left + gridPos(i / (NX - 1f)) * w
+            verts[k + 1] = rect.top + gridPos(j / (NY - 1f)) * h
+        }
+    }
+
+    private fun fillTexs(refr: Float, sx: Float, sy: Float, ss: Float, origin: IntArray, s: Float, rect: RectF) {
+        for (k in 0 until verts.size step 2) {
+            val lx = verts[k] - rect.left + offs[k] * refr
+            val ly = verts[k + 1] - rect.top + offs[k + 1] * refr
+            texs[k] = (sx + lx * ss - origin[0]) * s
+            texs[k + 1] = (sy + ly * ss - origin[1]) * s
+        }
+    }
+}
+
+/** Placa de sticla a unei aplicatii; stie unde se afla pe ecran ca sa refracte fundalul din spate. */
+class GlassTileDrawable(
+    private val radius: Float,
+    density: Float,
+    private val host: View? = null,
+    private val backdrop: GlassBackdrop? = null
+) : Drawable() {
+
+    /** 0 = normal, 1 = selectat. */
+    var focus = 0f
+        set(v) {
+            field = v
+            invalidateSelf()
+        }
+
+    /** Pastrat pentru compatibilitate; lumina care traverseaza placa nu mai e folosita. */
+    var sheen = -1f
+
+    private val painter = LiquidGlassPainter(density)
+    private val rect = RectF()
+    private val loc = IntArray(2)
+
+    private val rest = GlassOpticsParams(
+        refraction = 12f, bezel = 0.35f, chroma = 0.1f, specular = 0.5f, specularWidth = 1.5f,
+        tint = Color.argb(64, 6, 8, 14)
+    )
+    private val lifted = GlassOpticsParams(
+        refraction = 16f, bezel = 0.45f, chroma = 0.18f, specular = 0.7f, specularWidth = 1.8f,
+        tint = Color.argb(46, 6, 8, 14)
+    )
+
+    override fun draw(c: Canvas) {
+        val b = bounds
+        if (b.isEmpty) return
+        rect.set(b)
+        var sx = 0f
+        var sy = 0f
+        var ss = 1f
+        val v = host
+        if (v != null) {
+            v.getLocationInWindow(loc)
+            ss = v.scaleX
+            sx = loc[0] + b.left * ss
+            sy = loc[1] + b.top * ss
+        }
+        painter.draw(c, rect, radius, if (focus > 0.5f) lifted else rest, backdrop, sx, sy, ss, focus)
+    }
+
+    override fun setAlpha(alpha: Int) {}
+    override fun setColorFilter(colorFilter: ColorFilter?) {}
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
