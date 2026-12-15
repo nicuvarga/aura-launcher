@@ -55,7 +55,7 @@ class GlassMenuView(
         ) { _ ->
             GlassOpticsParams(
                 refraction = 24f, bezel = 0.3f, chroma = 0.1f, specular = 0.5f, specularWidth = 2f,
-                tint = Color.argb(36, 255, 255, 255)
+                tint = Color.argb(22, 255, 255, 255)
             )
         }
         glassViews.add(panel)
@@ -123,7 +123,7 @@ class GlassMenuView(
             // <lg-button>: lentila mica (sa nu deformeze textul), alb usor care se aprinde la focus
             GlassOpticsParams(
                 refraction = 6f + 4f * f, bezel = 0.9f, chroma = 0.15f, specular = 0.5f + 0.4f * f,
-                specularWidth = 1.5f + 1f * f, tint = Color.argb((20 + 70 * f).roundToInt(), 255, 255, 255)
+                specularWidth = 1.5f + 1f * f, tint = Color.argb((10 + 45 * f).roundToInt(), 255, 255, 255)
             )
         }
         b.background = glass

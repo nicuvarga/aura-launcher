@@ -782,7 +782,7 @@ class MainActivity : Activity() {
         // suprafata <lg-dock> de pe liquidglass.dev: alb 14%, refractie 18, bezel 0,5, franja 0,1
         private val optics = GlassOpticsParams(
             refraction = 18f, bezel = 0.5f, chroma = 0.1f, specular = 0.5f, specularWidth = 2f,
-            tint = Color.argb(36, 255, 255, 255)
+            tint = Color.argb(12, 255, 255, 255)
         )
 
         override fun onDraw(c: Canvas, parent: RecyclerView, state: RecyclerView.State) {

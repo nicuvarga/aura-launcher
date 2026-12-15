@@ -123,12 +123,12 @@ object GlassOptics {
 }
 
 /**
- * Copia mica a fundalului (1/4 din rezolutie), refacuta de ~30 de ori pe secunda.
+ * Copia fundalului (1/2 din rezolutie), refacuta de ~30 de ori pe secunda.
  * Placile de sticla o citesc ca sa stie ce se afla in spatele lor.
  */
 class GlassBackdrop(private val bg: BackgroundView) : Choreographer.FrameCallback {
     companion object {
-        const val DOWNSCALE = 4
+        const val DOWNSCALE = 2
     }
 
     var bitmap: Bitmap? = null
@@ -196,10 +196,15 @@ class GlassBackdrop(private val bg: BackgroundView) : Choreographer.FrameCallbac
             bitmap = b
             canvas = Canvas(b)
         }
+        // video inca nepregatit: pastram copia veche, altfel sticla clipeste negru
+        val layers = bg.layersForGlass() + extraLayers
+        for (l in layers) {
+            if (l is android.view.TextureView && l.alpha > 0.01f && l.visibility == View.VISIBLE && !l.isAvailable) return
+        }
         scale = bw.toFloat() / w
         val c = canvas ?: return
         c.drawColor(Color.BLACK, PorterDuff.Mode.SRC)
-        for (layer in bg.layersForGlass() + extraLayers) {
+        for (layer in layers) {
             if (layer.alpha <= 0.01f || layer.visibility != View.VISIBLE) continue
             if (layer is android.view.TextureView) {
                 var f = videoFrame
@@ -287,6 +292,8 @@ class LiquidGlassPainter(private val density: Float) {
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val ringRect = RectF()
     private val clip = Path()
+    private val bezelClip = Path().apply { fillType = Path.FillType.EVEN_ODD }
+    private val innerRect = RectF()
     private var shader: BitmapShader? = null
     private var shaderBitmap: Bitmap? = null
     private var highlight: Bitmap? = null
@@ -329,15 +336,28 @@ class LiquidGlassPainter(private val density: Float) {
             val s = backdrop.scale
             val refr = p.refraction * density
 
+            // Refractia se deseneaza DOAR pe banda de la margine. In centrul plat sticla e
+            // perfect transparenta: se vede fundalul real, clar si fara intarziere
+            // (copia redesenata acolo era neclara si ramanea in urma video-ului -> flicker).
+            val band = max(0.5f, p.bezel * min(w, h) / 2f)
+            innerRect.set(rect.left + band, rect.top + band, rect.right - band, rect.bottom - band)
+            bezelClip.reset()
+            bezelClip.addRoundRect(rect, r, r, Path.Direction.CW)
+            if (!innerRect.isEmpty) {
+                val ir = max(0f, r - band)
+                bezelClip.addRoundRect(innerRect, ir, ir, Path.Direction.CW)
+            }
             c.save()
-            c.clipPath(clip)
-            // 1. fundalul refractat (centrul plat il arata aproape neschimbat)
+            c.clipPath(bezelClip)
+            // 1. fundalul refractat pe margine
             fillVerts(rect, w, h)
-            if (p.chroma > 0.01f) {
+            // franja de culoare doar pe placa selectata (3 treceri + strat separat sunt scumpe)
+            val chroma = p.chroma * focus
+            if (chroma > 0.01f) {
                 // franja de culoare: albastrul se indoaie mai mult decat rosul
                 val layer = c.saveLayer(rect, null)
                 c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-                val ch = p.chroma
+                val ch = chroma
                 drawPass(c, keepR, refr, screenX, screenY, screenScale, origin, s, rect)
                 drawPass(c, keepG, refr * (1f + ch * 0.5f), screenX, screenY, screenScale, origin, s, rect)
                 drawPass(c, keepB, refr * (1f + ch), screenX, screenY, screenScale, origin, s, rect)
@@ -473,7 +493,7 @@ class GlassTileDrawable(
         chroma = 0.1f + 0.1f * f,
         specular = 0.5f + 0.5f * f,
         specularWidth = 2f + 1.5f * f,
-        tint = Color.argb((26 + 54 * f).roundToInt(), 255, 255, 255)
+        tint = Color.argb((8 + 30 * f).roundToInt(), 255, 255, 255)
     )
 
     override fun draw(c: Canvas) {
