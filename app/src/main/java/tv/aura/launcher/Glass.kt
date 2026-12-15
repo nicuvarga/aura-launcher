@@ -22,17 +22,13 @@ import kotlin.math.sqrt
 
 /**
  * Pictorul de "liquid glass": sticla limpede in mijloc (fundalul se vede clar),
- * lumina concentrata spre muchii ca la o lentila groasa, reflexii speculare
+ * fara blur, muchii clare cu reflexii speculare
  * puternice pe coltul de sus-stanga si mai slabe pe cel de jos-dreapta,
  * plus o a doua muchie interioara fina (grosimea sticlei).
  */
 class LiquidGlassPainter(private val density: Float) {
 
     private val tint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val lens = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        maskFilter = BlurMaskFilter(8f * density, BlurMaskFilter.Blur.NORMAL)
-    }
     private val curve = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val inner = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -77,13 +73,6 @@ class LiquidGlassPainter(private val density: Float) {
         clip.addRoundRect(rect, radius, radius, Path.Direction.CW)
         c.save()
         c.clipPath(clip)
-
-        // 1. efectul de lentila: lumina refractata se aduna spre muchii, mijlocul ramane clar
-        run {
-            lens.strokeWidth = min(min(w, h) * 0.32f, 16f * density)
-            lens.shader = sweep(cx, cy, w, h, lerp(120f, 170f), lerp(60f, 95f), lerp(26f, 44f))
-            c.drawRoundRect(rect, radius, radius, lens)
-        }
 
         // 2. curbura suprafetei: o reflexie fina doar pe marginea de sus
         curve.shader = LinearGradient(
