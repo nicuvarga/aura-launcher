@@ -673,7 +673,7 @@ class MainActivity : Activity() {
                 bottom + dp(8)
             )
             val rad = dp(26).toFloat()
-            painter.draw(c, r, rad, 0f)
+            c.drawBitmap(painter.bitmap(r.width().toInt(), r.height().toInt(), rad, 0f), r.left, r.top, null)
         }
     }
 }

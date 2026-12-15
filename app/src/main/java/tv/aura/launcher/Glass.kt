@@ -15,7 +15,6 @@ import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
-import android.os.Build
 import kotlin.math.atan2
 import kotlin.math.max
 import kotlin.math.min
@@ -32,7 +31,7 @@ class LiquidGlassPainter(private val density: Float) {
     private val tint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val lens = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        if (Build.VERSION.SDK_INT >= 28) maskFilter = BlurMaskFilter(8f * density, BlurMaskFilter.Blur.NORMAL)
+        maskFilter = BlurMaskFilter(8f * density, BlurMaskFilter.Blur.NORMAL)
     }
     private val curve = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -41,6 +40,25 @@ class LiquidGlassPainter(private val density: Float) {
     private val r = RectF()
 
     private fun white(a: Float) = Color.argb(a.toInt().coerceIn(0, 255), 255, 255, 255)
+
+    /**
+     * Sticla gata desenata intr-o imagine, refolosita de toate placile de aceeasi marime.
+     * Blur-ul si gradientii sunt scumpi pe Shield; recalculati la fiecare cadru
+     * al animatiei de focus produceau flicker la navigarea stanga/dreapta.
+     */
+    fun bitmap(w: Int, h: Int, radius: Float, focus: Float): Bitmap {
+        val key = "$w:$h:$radius:$focus:$density"
+        cache[key]?.let { return it }
+        val bmp = Bitmap.createBitmap(max(1, w), max(1, h), Bitmap.Config.ARGB_8888)
+        draw(Canvas(bmp), RectF(0f, 0f, w.toFloat(), h.toFloat()), radius, focus)
+        if (cache.size > 16) cache.clear()
+        cache[key] = bmp
+        return bmp
+    }
+
+    companion object {
+        private val cache = HashMap<String, Bitmap>()
+    }
 
     /** focus: 0 = normal, 1 = selectat. */
     fun draw(c: Canvas, rect: RectF, radius: Float, focus: Float) {
@@ -61,7 +79,7 @@ class LiquidGlassPainter(private val density: Float) {
         c.clipPath(clip)
 
         // 1. efectul de lentila: lumina refractata se aduna spre muchii, mijlocul ramane clar
-        if (Build.VERSION.SDK_INT >= 28) {
+        run {
             lens.strokeWidth = min(min(w, h) * 0.32f, 16f * density)
             lens.shader = sweep(cx, cy, w, h, lerp(120f, 170f), lerp(60f, 95f), lerp(26f, 44f))
             c.drawRoundRect(rect, radius, radius, lens)
@@ -131,6 +149,7 @@ class GlassTileDrawable(private val radius: Float, density: Float) : Drawable() 
     private val rect = RectF()
     private val clip = Path()
     private val glint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val layer = Paint(Paint.FILTER_BITMAP_FLAG)
 
     private fun white(a: Float) = Color.argb(a.toInt().coerceIn(0, 255), 255, 255, 255)
 
@@ -138,7 +157,18 @@ class GlassTileDrawable(private val radius: Float, density: Float) : Drawable() 
         val b = bounds
         if (b.isEmpty) return
         rect.set(b)
-        painter.draw(c, rect, radius, focus)
+        // trecere lina intre sticla normala si cea selectata, ambele pregatite dinainte
+        val f = focus.coerceIn(0f, 1f)
+        val x0 = b.left.toFloat()
+        val y0 = b.top.toFloat()
+        if (f < 1f) {
+            layer.alpha = ((1f - f) * 255f + 0.5f).toInt()
+            c.drawBitmap(painter.bitmap(b.width(), b.height(), radius, 0f), x0, y0, layer)
+        }
+        if (f > 0f) {
+            layer.alpha = (f * 255f + 0.5f).toInt()
+            c.drawBitmap(painter.bitmap(b.width(), b.height(), radius, 1f), x0, y0, layer)
+        }
 
         val s = sheen
         if (s in 0f..1f) {
