@@ -15,174 +15,11 @@ import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
+import android.os.Build
 import kotlin.math.atan2
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
-
-/**
- * Pictorul de "liquid glass": sticla limpede in mijloc (fundalul se vede clar),
- * fara blur, muchii clare cu reflexii speculare
- * puternice pe coltul de sus-stanga si mai slabe pe cel de jos-dreapta,
- * plus o a doua muchie interioara fina (grosimea sticlei).
- */
-class LiquidGlassPainter(private val density: Float) {
-
-    private val tint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val curve = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val inner = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val clip = Path()
-    private val r = RectF()
-
-    private fun white(a: Float) = Color.argb(a.toInt().coerceIn(0, 255), 255, 255, 255)
-
-    /**
-     * Sticla gata desenata intr-o imagine, refolosita de toate placile de aceeasi marime.
-     * Blur-ul si gradientii sunt scumpi pe Shield; recalculati la fiecare cadru
-     * al animatiei de focus produceau flicker la navigarea stanga/dreapta.
-     */
-    fun bitmap(w: Int, h: Int, radius: Float, focus: Float): Bitmap {
-        val key = "$w:$h:$radius:$focus:$density"
-        cache[key]?.let { return it }
-        val bmp = Bitmap.createBitmap(max(1, w), max(1, h), Bitmap.Config.ARGB_8888)
-        draw(Canvas(bmp), RectF(0f, 0f, w.toFloat(), h.toFloat()), radius, focus)
-        if (cache.size > 16) cache.clear()
-        cache[key] = bmp
-        return bmp
-    }
-
-    companion object {
-        private val cache = HashMap<String, Bitmap>()
-    }
-
-    /** focus: 0 = normal, 1 = selectat. */
-    fun draw(c: Canvas, rect: RectF, radius: Float, focus: Float) {
-        if (rect.isEmpty) return
-        fun lerp(a: Float, b: Float) = a + (b - a) * focus
-        val w = rect.width()
-        val h = rect.height()
-        val cx = rect.centerX()
-        val cy = rect.centerY()
-
-        // 0. nuanta abia perceptibila: sticla ramane limpede, logo-ul alb ramane lizibil
-        tint.color = Color.argb(lerp(24f, 14f).toInt(), 6, 8, 16)
-        c.drawRoundRect(rect, radius, radius, tint)
-
-        clip.reset()
-        clip.addRoundRect(rect, radius, radius, Path.Direction.CW)
-        c.save()
-        c.clipPath(clip)
-
-        // 2. curbura suprafetei: o reflexie fina doar pe marginea de sus
-        curve.shader = LinearGradient(
-            0f, rect.top, 0f, rect.top + min(h * 0.4f, 40f * density),
-            white(lerp(26f, 40f)), Color.TRANSPARENT, Shader.TileMode.CLAMP
-        )
-        c.drawRect(rect, curve)
-        c.restore()
-
-        // 3. muchia speculara: foarte luminoasa sus-stanga, mai slaba jos-dreapta
-        val sw = density * lerp(1.3f, 2f)
-        rim.strokeWidth = sw
-        rim.shader = sweep(cx, cy, w, h, lerp(235f, 255f), lerp(120f, 180f), lerp(34f, 70f))
-        r.set(rect)
-        r.inset(sw / 2f, sw / 2f)
-        c.drawRoundRect(r, radius - sw / 2f, radius - sw / 2f, rim)
-
-        // 4. a doua muchie, in interior: grosimea sticlei
-        val iw = density * 0.9f
-        val off = sw + density * 1.8f
-        inner.strokeWidth = iw
-        inner.shader = sweep(cx, cy, w, h, lerp(80f, 130f), lerp(30f, 55f), 0f)
-        r.set(rect)
-        r.inset(off, off)
-        val ir = max(0f, radius - off)
-        c.drawRoundRect(r, ir, ir, inner)
-    }
-
-    /**
-     * Gradient circular in jurul placii: varf pe coltul de sus-stanga, muchia de sus
-     * luminata, reflexie secundara pe coltul de jos-dreapta, laturile intunecate.
-     * Unghiurile cresc in sensul acelor de ceas pornind de la dreapta (0 = dreapta, 0.25 = jos).
-     */
-    private fun sweep(cx: Float, cy: Float, w: Float, h: Float, peak: Float, top: Float, low: Float): SweepGradient {
-        val a = (Math.toDegrees(atan2(h, w).toDouble()).toFloat() / 360f).coerceIn(0.03f, 0.22f)
-        val pos = floatArrayOf(0f, a * 0.4f, a, a + 0.09f, 0.42f, 0.4f + a, 0.5f + a, 0.62f + a, 1f)
-        val col = intArrayOf(
-            white(low), white(low), white(peak * 0.6f), white(low), white(low),
-            white(low), white(peak), white(top), white(low)
-        )
-        return SweepGradient(cx, cy, col, pos)
-    }
-}
-
-/** Placa de "liquid glass" a unei aplicatii, cu o raza de lumina care traverseaza placa la focus. */
-class GlassTileDrawable(private val radius: Float, density: Float) : Drawable() {
-
-    /** 0 = normal, 1 = selectat. */
-    var focus = 0f
-        set(v) {
-            field = v
-            invalidateSelf()
-        }
-
-    /** Pozitia razei de lumina (0..1); in afara intervalului nu se deseneaza. */
-    var sheen = -1f
-        set(v) {
-            field = v
-            invalidateSelf()
-        }
-
-    private val painter = LiquidGlassPainter(density)
-    private val rect = RectF()
-    private val clip = Path()
-    private val glint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val layer = Paint(Paint.FILTER_BITMAP_FLAG)
-
-    private fun white(a: Float) = Color.argb(a.toInt().coerceIn(0, 255), 255, 255, 255)
-
-    override fun draw(c: Canvas) {
-        val b = bounds
-        if (b.isEmpty) return
-        rect.set(b)
-        // trecere lina intre sticla normala si cea selectata, ambele pregatite dinainte
-        val f = focus.coerceIn(0f, 1f)
-        val x0 = b.left.toFloat()
-        val y0 = b.top.toFloat()
-        if (f < 1f) {
-            layer.alpha = ((1f - f) * 255f + 0.5f).toInt()
-            c.drawBitmap(painter.bitmap(b.width(), b.height(), radius, 0f), x0, y0, layer)
-        }
-        if (f > 0f) {
-            layer.alpha = (f * 255f + 0.5f).toInt()
-            c.drawBitmap(painter.bitmap(b.width(), b.height(), radius, 1f), x0, y0, layer)
-        }
-
-        val s = sheen
-        if (s in 0f..1f) {
-            val w = rect.width()
-            clip.reset()
-            clip.addRoundRect(rect, radius, radius, Path.Direction.CW)
-            c.save()
-            c.clipPath(clip)
-            val x = rect.left - w * 0.6f + (w * 2.2f) * s
-            glint.shader = LinearGradient(
-                x - w * 0.18f, rect.top, x + w * 0.18f, rect.bottom,
-                intArrayOf(Color.TRANSPARENT, white(60f * (1f - s * 0.4f)), Color.TRANSPARENT),
-                null, Shader.TileMode.CLAMP
-            )
-            c.drawRect(rect, glint)
-            c.restore()
-        }
-    }
-
-    override fun setAlpha(alpha: Int) {}
-    override fun setColorFilter(colorFilter: ColorFilter?) {}
-
-    @Deprecated("Deprecated in Java")
-    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
-}
 
 /** Transforma iconitele si bannerele aplicatiilor in logo-uri albe pe fundal transparent. */
 object GlassIcons {
@@ -260,7 +97,7 @@ object GlassIcons {
     }
 
     /** Pixelii apropiati de culoarea de fundal devin transparenti, restul devin albi. */
-    private fun key(px: IntArray, bg: Int): IntArray {
+    private fun key(px: IntArray, bg: Int, lo: Float = 38f): IntArray {
         val br = Color.red(bg)
         val bgc = Color.green(bg)
         val bb = Color.blue(bg)
@@ -270,7 +107,7 @@ object GlassIcons {
             val dg = ((p shr 8) and 0xFF) - bgc
             val db = (p and 0xFF) - bb
             val d = sqrt((dr * dr + dg * dg + db * db).toFloat())
-            var t = ((d - 38f) / 70f).coerceIn(0f, 1f)
+            var t = ((d - lo) / 70f).coerceIn(0f, 1f)
             t = t * t * (3f - 2f * t)
             ((a(p) * t).toInt() shl 24) or 0xFFFFFF
         }
@@ -296,12 +133,20 @@ object GlassIcons {
             if (opaque.isEmpty()) return null
             val mask = IntArray(px.size) { i -> (a(px[i]) shl 24) or 0xFFFFFF }
             val (bg, share) = dominant(px, opaque)
-            if (share >= 0.5f) {
-                // forma plina cu detalii in interior (ex. litera pe un cerc): pastram detaliile
-                val keyed = key(px, bg)
-                val cov = coverage(keyed)
+            if (share >= 0.35f) {
+                // forma plina cu un simbol in interior (romb cu play, cerc cu litera):
+                // forma ramane alba, iar simbolul se decupeaza din ea, ca iconitele monocrome Apple
+                val detail = key(px, bg, 64f)
+                val cov = coverage(detail)
                 val orig = coverage(px)
-                if (cov > orig * 0.06 && cov < orig * 0.85) keyed else mask
+                if (cov > orig * 0.02 && cov < orig * 0.7) {
+                    IntArray(px.size) { i ->
+                        val na = a(px[i]) * (255 - a(detail[i])) / 255
+                        (na shl 24) or 0xFFFFFF
+                    }
+                } else {
+                    mask
+                }
             } else {
                 mask
             }

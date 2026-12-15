@@ -80,6 +80,13 @@ class MainActivity : Activity() {
 
     private lateinit var rv: RecyclerView
     private lateinit var bg: BackgroundView
+    private lateinit var backdrop: GlassBackdrop
+    private lateinit var shelf: TopShelfView
+    private lateinit var immersive: ImmersiveView
+    private lateinit var glassMenu: GlassMenuView
+    private var immersiveOn = false
+    private val autoHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val autoAdvance = Runnable { advanceShelf() }
     private val adapter = AppsAdapter()
     private var apps: List<AppEntry> = emptyList()
     private var items: List<Item> = emptyList()
@@ -107,6 +114,20 @@ class MainActivity : Activity() {
         val root = FrameLayout(this)
         bg = BackgroundView(this)
         root.addView(bg, FrameLayout.LayoutParams(MATCH, MATCH))
+        backdrop = GlassBackdrop(bg)
+        shelf = TopShelfView(this, { dp(it) }, cardW)
+        immersive = ImmersiveView(this) { dp(it) }
+        root.addView(immersive, FrameLayout.LayoutParams(MATCH, MATCH))
+        backdrop.extraLayers = listOf(immersive)
+        shelf.onItemFocus = { item, index, count ->
+            if (item != null) {
+                enterImmersive(item)
+                immersive.setPage(index, count)
+                scheduleAdvance()
+            } else {
+                exitImmersive()
+            }
+        }
 
         rv = RecyclerView(this)
         rv.clipChildren = false
@@ -125,6 +146,16 @@ class MainActivity : Activity() {
         rv.addItemDecoration(GlassDockDecoration())
         rv.adapter = adapter
         root.addView(rv, FrameLayout.LayoutParams(MATCH, MATCH))
+        glassMenu = GlassMenuView(this, { dp(it) }, backdrop)
+        glassMenu.onClosed = { rv.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS }
+        root.addView(glassMenu, FrameLayout.LayoutParams(MATCH, MATCH))
+        // sticla trebuie redesenata cand se schimba fundalul din spate sau cand se misca lista
+        backdrop.onUpdated = { refreshGlass() }
+        rv.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                refreshGlass()
+            }
+        })
 
         setContentView(root)
 
@@ -148,11 +179,101 @@ class MainActivity : Activity() {
         super.onStart()
         bg.reload(wallpaperDir(), prefs.getString("bg", "auto") ?: "auto")
         bg.start()
+        backdrop.start()
     }
 
     override fun onStop() {
+        backdrop.stop()
         bg.stop()
         super.onStop()
+    }
+
+    /**
+     * Titlul selectat in randul de sus umple ecranul; jos ramane doar bara cu aplicatii (dock),
+     * restul (ceasul, randul de carduri, lista de aplicatii) dispare. Stanga/dreapta schimba titlul.
+     */
+    private fun enterImmersive(item: ShelfItem) {
+        immersive.show(item)
+        if (immersiveOn) return
+        // unde sunt acum marginile dock-ului
+        var dockTop = Float.MAX_VALUE
+        var dockBottom = -1f
+        for (i in 0 until rv.childCount) {
+            val c = rv.getChildAt(i)
+            if (rv.getChildViewHolder(c).itemViewType == T_FAV) {
+                dockTop = minOf(dockTop, c.top.toFloat())
+                dockBottom = maxOf(dockBottom, c.bottom.toFloat())
+            }
+        }
+        if (dockBottom < 0f) return
+        immersiveOn = true
+        immersive.open()
+        val target = rv.height - dp(30) - dockBottom
+        // punctele stau chiar deasupra barei mutate, cu loc pentru panoul de sticla si placa marita
+        val dockTopOnScreen = dockTop + target - dp(8)
+        immersive.setDotsBottom((rv.height - dockTopOnScreen).toInt() + dp(22))
+        val ease = PathInterpolator(0.23f, 1f, 0.32f, 1f)
+        rv.animate().translationY(target).setDuration(480).setInterpolator(ease).start()
+        for (i in 0 until rv.childCount) {
+            val c = rv.getChildAt(i)
+            if (rv.getChildViewHolder(c).itemViewType != T_FAV) c.animate().alpha(0f).setDuration(220).start()
+        }
+        rv.invalidate()
+    }
+
+    /** In modul imersiv, daca nu apesi nimic, titlurile trec singure la 8 secunde. */
+    private fun scheduleAdvance() {
+        autoHandler.removeCallbacks(autoAdvance)
+        if (immersiveOn) autoHandler.postDelayed(autoAdvance, 8_000L)
+    }
+
+    private fun advanceShelf() {
+        if (!immersiveOn) return
+        val list = shelf.list
+        val focused = list.focusedChild ?: return
+        val pos = list.getChildAdapterPosition(focused)
+        val count = list.adapter?.itemCount ?: 0
+        if (pos < 0 || count < 2) return
+        val next = (pos + 1) % count
+        list.scrollToPosition(next)
+        list.post { list.findViewHolderForAdapterPosition(next)?.itemView?.requestFocus() }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // orice apasare reporneste numaratoarea, ca sa nu sara titlul cand te uiti la el
+        if (immersiveOn && event.action == KeyEvent.ACTION_DOWN) scheduleAdvance()
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onPause() {
+        autoHandler.removeCallbacks(autoAdvance)
+        super.onPause()
+    }
+
+    private fun exitImmersive() {
+        autoHandler.removeCallbacks(autoAdvance)
+        if (!immersiveOn) return
+        immersiveOn = false
+        immersive.close()
+        shelf.setChromeVisible(true)
+        rv.animate().translationY(0f).setDuration(420).setInterpolator(PathInterpolator(0.23f, 1f, 0.32f, 1f)).start()
+        for (i in 0 until rv.childCount) rv.getChildAt(i).animate().alpha(1f).setDuration(300).start()
+        rv.invalidate()
+    }
+
+    /** Meniu din sticla; cat e deschis, focusul nu poate scapa pe placile din spate. */
+    private fun openMenu(heading: String, items: List<String>, onPick: (Int) -> Unit) {
+        glassMenu.show(heading, items, onPick)
+        rv.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+    }
+
+    private fun refreshGlass() {
+        glassMenu.refresh()
+        rv.invalidate()
+        for (i in 0 until rv.childCount) {
+            val vh = rv.getChildViewHolder(rv.getChildAt(i))
+            if (vh is AppVH) vh.art.invalidate()
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -166,6 +287,11 @@ class MainActivity : Activity() {
     }
 
     private fun goHome() {
+        if (glassMenu.isOpen) {
+            glassMenu.close()
+            return
+        }
+        exitImmersive()
         if (items.size < 2) return
         rv.scrollToPosition(0)
         focusPosition(1)
@@ -255,10 +381,22 @@ class MainActivity : Activity() {
     private fun favorites(): MutableList<String> {
         val saved = prefs.getString("favs", null)
         if (saved != null) {
-            return saved.split("|").filter { it.isNotEmpty() }.toMutableList()
+            val favs = saved.split("|").filter { it.isNotEmpty() }.toMutableList()
+            // o singura data: aplicatiile care au rand de continut intra in dock (randul apare doar pentru dock)
+            if (!prefs.getBoolean("feeds_in_dock_v1", false) && apps.isNotEmpty()) {
+                val at = favs.indexOf(SETTINGS_ID).let { if (it < 0) favs.size else it }
+                var k = at
+                for (a in apps.sortedBy { it.label.lowercase() }) {
+                    if (!a.synthetic && a.pkg !in favs && ShelfProviders.supports(a.pkg)) favs.add(k++, a.pkg)
+                }
+                saveFavorites(favs)
+                prefs.edit().putBoolean("feeds_in_dock_v1", true).apply()
+            }
+            return favs
         }
         val installed = apps.map { it.pkg }.toSet()
         val favs = DEFAULT_FAVS.filter { it in installed }.toMutableList()
+        for (a in apps) if (!a.synthetic && a.pkg !in favs && ShelfProviders.supports(a.pkg)) favs.add(a.pkg)
         for (a in apps.sortedBy { it.label.lowercase() }) {
             if (favs.size >= COLS - 1) break
             if (a.pkg !in favs && !a.synthetic) favs.add(a.pkg)
@@ -289,6 +427,7 @@ class MainActivity : Activity() {
         }
         items = list
         adapter.notifyDataSetChanged()
+        shelf.prefetch(favs.map { it.pkg })
 
         var idx = items.indexOfFirst { it is AppItem && it.app.pkg == lastPkg }
         if (idx < 0) idx = 1
@@ -303,9 +442,7 @@ class MainActivity : Activity() {
     private fun showWallpaperDialog() {
         val names = arrayOf("Automat (pozele și video-urile mele)", "Aurora", "Apus", "Ocean", "Noapte")
         val modes = arrayOf("auto", "aurora", "apus", "ocean", "noapte")
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Fundal")
-            .setItems(names) { _, which ->
+        openMenu("Fundal", names.toList()) { which ->
                 val mode = modes[which]
                 prefs.edit().putString("bg", mode).apply()
                 bg.reload(wallpaperDir(), mode)
@@ -318,7 +455,6 @@ class MainActivity : Activity() {
                     ).show()
                 }
             }
-            .show()
     }
 
     private fun showAlarmDialog() {
@@ -333,7 +469,7 @@ class MainActivity : Activity() {
         } else {
             "Alarmă: oprită"
         }
-        AlarmDialogHelper.show(this, now, names.toTypedArray()) { which ->
+        openMenu(now, names) { which ->
             when {
                 which == 0 -> {
                     AlarmScheduler.set(this, false, AlarmScheduler.minutes(this))
@@ -424,10 +560,7 @@ class MainActivity : Activity() {
             }
         }
 
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle(app.label)
-            .setItems(labels.toTypedArray()) { _, which -> actions[which].invoke() }
-            .show()
+        openMenu(app.label, labels) { which -> actions[which].invoke() }
     }
 
     private fun startSafely(i: Intent) {
@@ -467,24 +600,10 @@ class MainActivity : Activity() {
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
             val ctx = parent.context
             if (viewType == T_HEADER) {
-                val box = LinearLayout(ctx)
-                box.orientation = LinearLayout.VERTICAL
-                box.setPadding(dp(9), dp(30), 0, dp(34))
-                box.layoutParams = RecyclerView.LayoutParams(MATCH, WRAP)
-                val clock = TextClock(ctx)
-                clock.format24Hour = "HH:mm"
-                clock.format12Hour = "HH:mm"
-                clock.textSize = 58f
-                clock.setTextColor(Color.WHITE)
-                clock.typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL)
-                box.addView(clock)
-                val date = TextClock(ctx)
-                date.format24Hour = "EEEE, d MMMM"
-                date.format12Hour = "EEEE, d MMMM"
-                date.textSize = 15f
-                date.setTextColor(Color.argb(190, 255, 255, 255))
-                box.addView(date)
-                return PlainVH(box)
+                // randul de sus: ceasul + continutul aplicatiei selectate in dock
+                (shelf.parent as? ViewGroup)?.removeView(shelf)
+                shelf.layoutParams = RecyclerView.LayoutParams(MATCH, WRAP)
+                return PlainVH(shelf).also { it.setIsRecyclable(false) }
             }
             if (viewType == T_TITLE) {
                 val tv = TextView(ctx)
@@ -505,7 +624,7 @@ class MainActivity : Activity() {
                 }
             }
             art.clipToOutline = true
-            val glass = GlassTileDrawable(radius, resources.displayMetrics.density)
+            val glass = GlassTileDrawable(radius, resources.displayMetrics.density, art, backdrop)
             art.background = glass
             art.scaleType = ImageView.ScaleType.FIT_CENTER
             art.setPadding((cardW * 0.17f).toInt(), (cardH * 0.24f).toInt(), (cardW * 0.17f).toInt(), (cardH * 0.24f).toInt())
@@ -534,7 +653,7 @@ class MainActivity : Activity() {
             val vh = AppVH(box, art, label)
 
             box.setOnFocusChangeListener { _, has ->
-                val s = if (has) 1.13f else 1f
+                val s = if (has) 1.22f else 1f
                 box.translationZ = if (has) 1f else 0f
                 (art.tag as? android.animation.Animator)?.cancel()
                 val glassAnim = android.animation.ValueAnimator.ofFloat(glass.focus, if (has) 1f else 0f)
@@ -564,7 +683,7 @@ class MainActivity : Activity() {
                 }
                 art.animate()
                     .scaleX(s).scaleY(s)
-                    .translationZ(if (has) dp(18).toFloat() else 0f)
+                    .translationZ(if (has) dp(30).toFloat() else 0f)
                     .setDuration(if (has) 260 else 200)
                     .setInterpolator(
                         if (has) PathInterpolator(0.25f, 1.25f, 0.4f, 1f) else PathInterpolator(0.23f, 1f, 0.32f, 1f)
@@ -579,7 +698,10 @@ class MainActivity : Activity() {
                     val pos = vh.bindingAdapterPosition
                     if (pos >= 0 && pos < items.size) {
                         val it = items[pos]
-                        if (it is AppItem) lastPkg = it.app.pkg
+                        if (it is AppItem) {
+                            lastPkg = it.app.pkg
+                            if (it.fav) shelf.show(it.app)
+                        }
                         if (pos <= COLS) rv.smoothScrollToPosition(0)
                     }
                 }
@@ -594,7 +716,18 @@ class MainActivity : Activity() {
                 true
             }
             box.setOnKeyListener { _, keyCode, event ->
-                if (keyCode == KeyEvent.KEYCODE_MENU && event.action == KeyEvent.ACTION_UP) {
+                val ok = keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER
+                if (ok && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    // apasare: sticla se lateste si se turteste, ca un strop
+                    art.animate().scaleX(1.22f * 1.07f).scaleY(1.22f * 0.93f)
+                        .setDuration(110).setInterpolator(PathInterpolator(0.23f, 1f, 0.32f, 1f)).start()
+                    false
+                } else if (ok && event.action == KeyEvent.ACTION_UP) {
+                    // eliberare: revine cu un mic resort
+                    art.animate().scaleX(1.22f).scaleY(1.22f)
+                        .setDuration(320).setInterpolator(OvershootInterpolator(2.2f)).start()
+                    false
+                } else if (keyCode == KeyEvent.KEYCODE_MENU && event.action == KeyEvent.ACTION_UP) {
                     val app = appAt(vh.bindingAdapterPosition)
                     if (app != null) showMenu(app)
                     true
@@ -644,6 +777,13 @@ class MainActivity : Activity() {
     inner class GlassDockDecoration : RecyclerView.ItemDecoration() {
         private val painter = LiquidGlassPainter(resources.displayMetrics.density)
         private val r = RectF()
+        private val loc = IntArray(2)
+        // card de sticla peste o poza: margine ingusta, refractie moderata (valorile din skill)
+        // suprafata <lg-dock> de pe liquidglass.dev: alb 14%, refractie 18, bezel 0,5, franja 0,1
+        private val optics = GlassOpticsParams(
+            refraction = 18f, bezel = 0.5f, chroma = 0.1f, specular = 0.5f, specularWidth = 2f,
+            tint = Color.argb(36, 255, 255, 255)
+        )
 
         override fun onDraw(c: Canvas, parent: RecyclerView, state: RecyclerView.State) {
             var found = false
@@ -673,7 +813,8 @@ class MainActivity : Activity() {
                 bottom + dp(8)
             )
             val rad = dp(26).toFloat()
-            c.drawBitmap(painter.bitmap(r.width().toInt(), r.height().toInt(), rad, 0f), r.left, r.top, null)
+            parent.getLocationInWindow(loc)
+            painter.draw(c, r, rad, optics, backdrop, loc[0] + r.left, loc[1] + r.top, 1f, 0f)
         }
     }
 }
