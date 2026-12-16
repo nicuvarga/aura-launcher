@@ -120,10 +120,13 @@ class GlassMenuView(
         b.isFocusable = true
         b.setShadowLayer(4f, 0f, 1f, Color.argb(120, 0, 0, 0))
         val glass = GlassTileDrawable(dp(22).toFloat(), density, b, backdrop) { f ->
-            // <lg-button>: lentila mica (sa nu deformeze textul), alb usor care se aprinde la focus
+                        // butonul sta peste panoul de sticla: fara refractie (copia fundalului nu contine panoul,
+            // iar marginea arata altceva decat e in spate -> clipire la focus). Capsula limpede,
+            // muchie stralucitoare si luciu sus, ca butoanele liquid glass.
             GlassOpticsParams(
-                refraction = 6f + 4f * f, bezel = 0.9f, chroma = 0.15f, specular = 0.5f + 0.4f * f,
-                specularWidth = 1.5f + 1f * f, tint = Color.argb((5 + 30 * f).roundToInt(), 255, 255, 255)
+                refraction = 0f, bezel = 0.9f, chroma = 0f, specular = 0.75f + 0.25f * f,
+                specularWidth = 1.6f + 0.8f * f, tint = Color.argb((4 + 26 * f).roundToInt(), 255, 255, 255),
+                gloss = 0.14f + 0.10f * f, refract = false
             )
         }
         b.background = glass

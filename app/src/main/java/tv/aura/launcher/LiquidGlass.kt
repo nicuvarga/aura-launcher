@@ -279,7 +279,11 @@ class GlassOpticsParams(
     val specular: Float,
     val specularWidth: Float,
     val lightAngle: Float = -120f,
-    val tint: Int
+    val tint: Int,
+    /** Reflexia lucioasa de pe jumatatea de sus (sticla curbata); 0 = fara. */
+    val gloss: Float = 0f,
+    /** Fals = sticla limpede fara copia fundalului (butoane peste alt panou de sticla). */
+    val refract: Boolean = true
 )
 
 /**
@@ -323,6 +327,7 @@ class LiquidGlassPainter(private val density: Float) {
     private val body = Paint(Paint.ANTI_ALIAS_FLAG)
     private val shine = Paint(Paint.FILTER_BITMAP_FLAG)
     private val fallback = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val glossPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val ringRect = RectF()
     private val clip = Path()
@@ -355,7 +360,7 @@ class LiquidGlassPainter(private val density: Float) {
         clip.reset()
         clip.addRoundRect(rect, r, r, Path.Direction.CW)
 
-        val snap = backdrop?.bitmap
+        val snap = if (p.refract) backdrop?.bitmap else null
         val canRefract = snap != null && Build.VERSION.SDK_INT >= 29
         if (canRefract && snap != null) {
             buildMesh(w, h, r, p)
@@ -403,7 +408,7 @@ class LiquidGlassPainter(private val density: Float) {
                 )
             }
             c.restore()
-        } else {
+        } else if (p.refract) {
             // fara copie a fundalului (sau Android vechi): sticla fumurie simpla
             fallback.color = Color.argb(30, 255, 255, 255)
             c.drawPath(clip, fallback)
@@ -413,6 +418,16 @@ class LiquidGlassPainter(private val density: Float) {
         if (Color.alpha(p.tint) > 0) {
             tint.color = p.tint
             c.drawPath(clip, tint)
+        }
+
+        // 3. luciul suprafetei curbate: lumina pe jumatatea de sus, care se stinge spre mijloc
+        if (p.gloss > 0.001f) {
+            val ga = (255f * min(1f, p.gloss)).roundToInt()
+            glossPaint.shader = LinearGradient(
+                0f, rect.top, 0f, rect.top + h * 0.55f,
+                Color.argb(ga, 255, 255, 255), Color.TRANSPARENT, Shader.TileMode.CLAMP
+            )
+            c.drawPath(clip, glossPaint)
         }
 
 
