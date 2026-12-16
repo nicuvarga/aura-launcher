@@ -123,12 +123,12 @@ object GlassOptics {
 }
 
 /**
- * Copia fundalului (1/2 din rezolutie), refacuta de ~30 de ori pe secunda.
+ * Copia mica a fundalului (1/4 din rezolutie; se vede doar pe muchia ingusta a sticlei), refacuta de ~30 de ori pe secunda.
  * Placile de sticla o citesc ca sa stie ce se afla in spatele lor.
  */
 class GlassBackdrop(private val bg: BackgroundView) : Choreographer.FrameCallback {
     companion object {
-        const val DOWNSCALE = 2
+        const val DOWNSCALE = 4
     }
 
     var bitmap: Bitmap? = null
@@ -459,7 +459,9 @@ class LiquidGlassPainter(private val density: Float) {
         meshKey = key
         val table = GlassOptics.profile(p.curvature, p.ior)
         val n = table.size - 1
-        val band = max(0.5f, p.bezel * min(w, h) / 2f)
+        // Lentila doar pe muchie (cel mult ~10dp), ca la o sticla reala. O banda lata (un sfert
+        // din placa) arata pe fundaluri uniforme ca un dreptunghi in interiorul placii.
+        val band = max(0.5f, min(p.bezel * min(w, h) / 2f, 10f * density))
         val o = FloatArray(3)
         for (j in 0 until NY) for (i in 0 until NX) {
             val x = gridPos(i / (NX - 1f)) * w
