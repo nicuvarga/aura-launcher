@@ -737,6 +737,9 @@ class TopShelfView(ctx: Context, private val dp: (Int) -> Int, private val cardW
                     // intre doua carduri focusul trece scurt prin nimic: verificam dupa un cadru
                     main.post { if (!list.hasFocus()) onItemFocus?.invoke(null, -1, 0) }
                 }
+                // cardul marit trebuie sa fie desenat peste vecini (altfel vecinul din dreapta
+                // il acopera pe margini in timpul animatiei: palpaie la fiecare mutare)
+                box.translationZ = if (has) 1f else 0f
                 card.foreground = if (has) ring else null
                 card.animate().scaleX(if (has) 1.14f else 1f).scaleY(if (has) 1.14f else 1f)
                     .translationZ(if (has) dp(26).toFloat() else 0f)
@@ -900,13 +903,20 @@ class ImmersiveView(ctx: Context, private val dp: (Int) -> Int) : FrameLayout(ct
         val reveal = { ok: Boolean ->
             if (current === item && ok) {
                 next.animate().cancel()
-                next.bringToFront()
-                // umbrele si textul raman deasupra imaginilor
+                // ordinea prin adancime (Z), nu prin bringToFront(): acela cere rearanjarea
+                // intregului ecran, inclusiv a randului de carduri, chiar in timpul animatiei
                 for (i in 0 until childCount) {
                     val c = getChildAt(i)
-                    if (c !== artA && c !== artB) c.bringToFront()
+                    if (c !== artA && c !== artB && c.translationZ != 2f) {
+                        c.outlineProvider = null // fara umbre
+                        c.translationZ = 2f // umbrele si textul raman deasupra imaginilor
+                    }
                 }
+                artA.outlineProvider = null
+                artB.outlineProvider = null
+                next.translationZ = 1f
                 val old = front
+                if (old !== next) old.translationZ = 0f
                 if (old !== next) {
                     old.animate().cancel()
                     old.animate().alpha(0f).setStartDelay(300).setDuration(400).start()
