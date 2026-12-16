@@ -461,7 +461,8 @@ class LiquidGlassPainter(private val density: Float) {
         val n = table.size - 1
         // Lentila doar pe muchie (cel mult ~10dp), ca la o sticla reala. O banda lata (un sfert
         // din placa) arata pe fundaluri uniforme ca un dreptunghi in interiorul placii.
-        val band = max(0.5f, min(p.bezel * min(w, h) / 2f, 10f * density))
+        // pe elemente mici (butoane) cel mult 15% din inaltime, ca mijlocul sa ramana limpede
+        val band = max(0.5f, min(min(p.bezel * min(w, h) / 2f, 10f * density), 0.15f * min(w, h)))
         val o = FloatArray(3)
         for (j in 0 until NY) for (i in 0 until NX) {
             val x = gridPos(i / (NX - 1f)) * w
