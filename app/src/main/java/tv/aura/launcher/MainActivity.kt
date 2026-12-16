@@ -685,6 +685,11 @@ class MainActivity : Activity() {
                 }
             }
             art.clipToOutline = true
+            // sticla e transparenta: umbra de sub placa s-ar vedea prin ea si ar clipi la fiecare focus
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                art.outlineAmbientShadowColor = Color.TRANSPARENT
+                art.outlineSpotShadowColor = Color.TRANSPARENT
+            }
             val glass = GlassTileDrawable(radius, resources.displayMetrics.density, art, backdrop)
             art.background = glass
             art.scaleType = ImageView.ScaleType.FIT_CENTER

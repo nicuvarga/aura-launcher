@@ -457,14 +457,19 @@ object ShelfImages {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
-    fun load(url: String, maxW: Int, target: ImageView) {
+    /**
+     * onReady: daca e dat, imaginea veche ramane pe loc pana soseste cea noua, iar
+     * apelantul face singur tranzitia (fara resetarea transparentei -> fara clipire).
+     */
+    fun load(url: String, maxW: Int, target: ImageView, onReady: ((Boolean) -> Unit)? = null) {
         val key = "$url@$maxW"
         target.tag = key
         cache.get(key)?.let {
             target.setImageBitmap(it)
+            onReady?.invoke(true)
             return
         }
-        target.setImageDrawable(null)
+        if (onReady == null) target.setImageDrawable(null)
         pool.execute {
             val bmp = if (url.startsWith("content://")) {
                 try {
@@ -493,10 +498,15 @@ object ShelfImages {
             }
             if (bmp != null) cache.put(key, bmp)
             main.post {
-                if (target.tag == key && bmp != null) {
-                    target.alpha = 0f
-                    target.setImageBitmap(bmp)
-                    target.animate().alpha(1f).setDuration(260).start()
+                if (target.tag == key) {
+                    if (onReady != null) {
+                        if (bmp != null) target.setImageBitmap(bmp)
+                        onReady(bmp != null)
+                    } else if (bmp != null) {
+                        target.alpha = 0f
+                        target.setImageBitmap(bmp)
+                        target.animate().alpha(1f).setDuration(260).start()
+                    }
                 }
             }
         }
@@ -876,17 +886,28 @@ class ImmersiveView(ctx: Context, private val dp: (Int) -> Int) : FrameLayout(ct
         next.scaleX = 1.06f
         next.scaleY = 1.06f
         val big = item.hero ?: item.image
-        if (big != null) ShelfImages.load(big, screenW, next) else next.setImageDrawable(null)
-        next.bringToFront()
-        // umbrele si textul raman deasupra imaginilor
-        for (i in 0 until childCount) {
-            val c = getChildAt(i)
-            if (c !== artA && c !== artB) c.bringToFront()
+        // Imaginea veche ramane pe ecran pana cand cea noua e gata (altfel, cat se descarca,
+        // se vedea fundalul negru: clipire la fiecare stanga/dreapta). Abia apoi se face tranzitia.
+        val reveal = { ok: Boolean ->
+            if (current === item && ok) {
+                next.animate().cancel()
+                next.bringToFront()
+                // umbrele si textul raman deasupra imaginilor
+                for (i in 0 until childCount) {
+                    val c = getChildAt(i)
+                    if (c !== artA && c !== artB) c.bringToFront()
+                }
+                val old = front
+                if (old !== next) {
+                    old.animate().cancel()
+                    old.animate().alpha(0f).setStartDelay(300).setDuration(400).start()
+                }
+                next.animate().alpha(1f).setStartDelay(0).setDuration(520).start()
+                next.animate().scaleX(1f).scaleY(1f).setStartDelay(0).setDuration(9000).start()
+                front = next
+            }
         }
-        next.animate().alpha(1f).setDuration(520).start()
-        next.animate().scaleX(1f).scaleY(1f).setDuration(9000).start()
-        front.animate().alpha(0f).setStartDelay(300).setDuration(400).start()
-        front = next
+        if (big != null) ShelfImages.load(big, screenW, next) { ok -> reveal(ok) }
 
         val lg = item.logo
         if (lg != null) {

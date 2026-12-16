@@ -265,6 +265,7 @@ class LiquidGlassPainter(private val density: Float) {
     private val verts = FloatArray(NX * NY * 2)
     private val texs = FloatArray(NX * NY * 2)
     private val offs = FloatArray(NX * NY * 2) // deplasarea spre interior, in px locali, pentru refractie 1
+    private val fade = IntArray(NX * NY) // cat de vizibila e copia refractata in fiecare varf (0 in centru)
     private val indices: ShortArray = ShortArray((NX - 1) * (NY - 1) * 6).also { idx ->
         var k = 0
         for (j in 0 until NY - 1) for (i in 0 until NX - 1) {
@@ -292,8 +293,6 @@ class LiquidGlassPainter(private val density: Float) {
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val ringRect = RectF()
     private val clip = Path()
-    private val bezelClip = Path().apply { fillType = Path.FillType.EVEN_ODD }
-    private val innerRect = RectF()
     private var shader: BitmapShader? = null
     private var shaderBitmap: Bitmap? = null
     private var highlight: Bitmap? = null
@@ -336,19 +335,11 @@ class LiquidGlassPainter(private val density: Float) {
             val s = backdrop.scale
             val refr = p.refraction * density
 
-            // Refractia se deseneaza DOAR pe banda de la margine. In centrul plat sticla e
-            // perfect transparenta: se vede fundalul real, clar si fara intarziere
-            // (copia redesenata acolo era neclara si ramanea in urma video-ului -> flicker).
-            val band = max(0.5f, p.bezel * min(w, h) / 2f)
-            innerRect.set(rect.left + band, rect.top + band, rect.right - band, rect.bottom - band)
-            bezelClip.reset()
-            bezelClip.addRoundRect(rect, r, r, Path.Direction.CW)
-            if (!innerRect.isEmpty) {
-                val ir = max(0f, r - band)
-                bezelClip.addRoundRect(innerRect, ir, ir, Path.Direction.CW)
-            }
+            // Refractia se vede pe banda de la margine si se stinge lin spre centru (culori pe
+            // varfuri, care moduleaza shader-ul). In centru sticla e transparenta si se vede fundalul
+            // real, clar si fara intarziere; trecerea treptata nu lasa nicio linie/dreptunghi vizibil.
             c.save()
-            c.clipPath(bezelClip)
+            c.clipPath(clip)
             // 1. fundalul refractat pe margine
             fillVerts(rect, w, h)
             // franja de culoare doar pe placa selectata (3 treceri + strat separat sunt scumpe)
@@ -368,7 +359,7 @@ class LiquidGlassPainter(private val density: Float) {
                 glass.colorFilter = null
                 c.drawVertices(
                     Canvas.VertexMode.TRIANGLES, verts.size, verts, 0, texs, 0,
-                    null, 0, indices, 0, indices.size, glass
+                    fade, 0, indices, 0, indices.size, glass
                 )
             }
             c.restore()
@@ -415,7 +406,7 @@ class LiquidGlassPainter(private val density: Float) {
         channel.colorFilter = filter
         c.drawVertices(
             Canvas.VertexMode.TRIANGLES, verts.size, verts, 0, texs, 0,
-            null, 0, indices, 0, indices.size, channel
+            fade, 0, indices, 0, indices.size, channel
         )
     }
 
@@ -441,6 +432,10 @@ class LiquidGlassPainter(private val density: Float) {
             // lentila convexa: pe margine citeste de mai spre interior (normala spre interior = -n)
             offs[k] = -o[1] * m
             offs[k + 1] = -o[2] * m
+            // plin pe margine, apoi se stinge lin pana la centrul plat
+            val t = ((sDepth - 0.35f) / 0.65f).coerceIn(0f, 1f)
+            val a = 1f - t * t * (3f - 2f * t)
+            fade[j * NX + i] = Color.argb((a * 255f).roundToInt(), 255, 255, 255)
         }
     }
 
