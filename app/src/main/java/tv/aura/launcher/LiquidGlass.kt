@@ -316,6 +316,9 @@ class LiquidGlassPainter(private val density: Float) {
     private val keepR = ColorMatrixColorFilter(ColorMatrix(floatArrayOf(1f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 1f, 0f)))
     private val keepG = ColorMatrixColorFilter(ColorMatrix(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 1f, 0f)))
     private val keepB = ColorMatrixColorFilter(ColorMatrix(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f)))
+    private val fadeMask = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+    }
     private val tint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val body = Paint(Paint.ANTI_ALIAS_FLAG)
     private val shine = Paint(Paint.FILTER_BITMAP_FLAG)
@@ -382,6 +385,13 @@ class LiquidGlassPainter(private val density: Float) {
                 drawPass(c, keepR, refr, screenX, screenY, screenScale, origin, s, rect)
                 drawPass(c, keepG, refr * (1f + ch * 0.5f), screenX, screenY, screenScale, origin, s, rect)
                 drawPass(c, keepB, refr * (1f + ch), screenX, screenY, screenScale, origin, s, rect)
+                // trecerea spre centru se aplica O SINGURA DATA, dupa ce canalele s-au adunat
+                // (aplicata pe fiecare canal, alfa se aduna de 3 ori si culorile ieseau inchise:
+                // un dreptunghi cu margini negre pe placa selectata)
+                c.drawVertices(
+                    Canvas.VertexMode.TRIANGLES, verts.size, verts, 0, null, 0,
+                    fade, 0, indices, 0, indices.size, fadeMask
+                )
                 c.restoreToCount(layer)
             } else {
                 fillTexs(refr, screenX, screenY, screenScale, origin, s, rect)
@@ -436,7 +446,7 @@ class LiquidGlassPainter(private val density: Float) {
         channel.colorFilter = filter
         c.drawVertices(
             Canvas.VertexMode.TRIANGLES, verts.size, verts, 0, texs, 0,
-            fade, 0, indices, 0, indices.size, channel
+            null, 0, indices, 0, indices.size, channel
         )
     }
 
