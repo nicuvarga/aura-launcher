@@ -97,14 +97,16 @@ class GlassMenuView(
         panel.scaleX = 0.92f
         panel.scaleY = 0.92f
         animate().alpha(1f).setDuration(200).start()
-        panel.animate().scaleX(1f).scaleY(1f).setDuration(320).setInterpolator(OvershootInterpolator(1.4f)).start()
+        panel.animate().scaleX(1f).scaleY(1f).setDuration(320).setInterpolator(OvershootInterpolator(1.4f))
+            .setUpdateListener { refresh() }.start()
         list.getChildAt(0)?.requestFocus()
     }
 
     fun close() {
         if (!isOpen) return
         animate().alpha(0f).setDuration(160).withEndAction { visibility = GONE }.start()
-        panel.animate().scaleX(0.95f).scaleY(0.95f).setDuration(160).setInterpolator(ease).start()
+        panel.animate().scaleX(0.95f).scaleY(0.95f).setDuration(160).setInterpolator(ease)
+            .setUpdateListener { refresh() }.start()
         onClosed?.invoke()
         restoreFocus?.requestFocus()
         restoreFocus = null

@@ -219,7 +219,9 @@ class MainActivity : Activity() {
         val dockTopOnScreen = dockTop + target - dp(8)
         immersive.setDotsBottom((rv.height - dockTopOnScreen).toInt() + dp(22))
         val ease = PathInterpolator(0.23f, 1f, 0.32f, 1f)
-        rv.animate().translationY(target).setDuration(480).setInterpolator(ease).start()
+        rv.animate().translationY(target).setDuration(480).setInterpolator(ease)
+            .setUpdateListener { refreshGlass() } // sticla se muta: refractia o urmeaza
+            .start()
         for (i in 0 until rv.childCount) {
             val c = rv.getChildAt(i)
             if (rv.getChildViewHolder(c).itemViewType != T_FAV) c.animate().alpha(0f).setDuration(220).start()
@@ -262,7 +264,9 @@ class MainActivity : Activity() {
         immersiveOn = false
         immersive.close()
         shelf.setChromeVisible(true)
-        rv.animate().translationY(0f).setDuration(420).setInterpolator(PathInterpolator(0.23f, 1f, 0.32f, 1f)).start()
+        rv.animate().translationY(0f).setDuration(420).setInterpolator(PathInterpolator(0.23f, 1f, 0.32f, 1f))
+            .setUpdateListener { refreshGlass() } // sticla se muta: refractia o urmeaza
+            .start()
         for (i in 0 until rv.childCount) rv.getChildAt(i).animate().alpha(1f).setDuration(300).start()
         rv.invalidate()
     }

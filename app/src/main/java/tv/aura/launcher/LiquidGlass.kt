@@ -5,9 +5,8 @@ import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -123,34 +122,52 @@ object GlassOptics {
 }
 
 /**
- * Copia mica a fundalului (1/4 din rezolutie; se vede doar pe muchia ingusta a sticlei), refacuta de ~30 de ori pe secunda.
- * Placile de sticla o citesc ca sa stie ce se afla in spatele lor.
+ * Un strat din spatele sticlei, in coordonatele ferestrei.
+ * bitmap: imagine refractata direct (rezolutie completa, sincronizata cu ecranul);
+ * drawable: fundal simplu (culoare, degrade) desenat ca atare; amandoua null = copia (video/aurora).
+ */
+class GlassOp(val bitmap: Bitmap?, val drawable: Drawable?, val matrix: Matrix, val alpha: Float) {
+    val isCopy: Boolean get() = bitmap == null && drawable == null
+}
+
+/**
+ * Ce se afla in spatele sticlei, ca pe web (backdrop-filter): sticla citeste DIRECT imaginile
+ * de pe ecran (pozele de fundal, imaginile titlurilor), cu pozitia lor din cadrul curent, la
+ * rezolutie completa. Inainte citea o copie mica, refacuta o data la 2 cadre: neclara si
+ * ramasa in urma, deci marginea de refractie "sarea" la redesenare.
+ * Doar ce nu e imagine (video, aurora) trece printr-o copie mica.
  */
 class GlassBackdrop(private val bg: BackgroundView) : Choreographer.FrameCallback {
     companion object {
         const val DOWNSCALE = 4
     }
 
-    var bitmap: Bitmap? = null
+    /** Straturile din spate pentru cadrul curent, de jos in sus. */
+    var ops: List<GlassOp> = emptyList()
         private set
-    var scale = 1f / DOWNSCALE
+
+    /** Copia mica pentru video si aurora, si maparea ei in fereastra. */
+    var copy: Bitmap? = null
         private set
-    var version = 0
-        private set
+    val copyMatrix = Matrix()
 
     /** Straturi in plus peste fundal (pagina imersiva), ca sticla sa refracte ce e chiar in spate. */
     var extraLayers: List<View> = emptyList()
 
-    /** Apelat dupa fiecare actualizare, ca placile vizibile sa se redeseneze. */
+    /** Apelat cand s-a schimbat ceva in spate, ca placile vizibile sa se redeseneze. */
     var onUpdated: (() -> Unit)? = null
 
-    private var canvas: Canvas? = null
+    private var copyCanvas: Canvas? = null
     private var running = false
     private var frame = 0
+    private var lastSig = 0L
     private val videoPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val layerPaint = Paint()
     private var videoFrame: Bitmap? = null
-    private val bgLoc = IntArray(2)
+    private val loc = IntArray(2)
     private val videoDst = RectF()
+    private val values = FloatArray(9)
+    private val copyLayers = ArrayList<Pair<View, Matrix>>()
 
     fun start() {
         if (running) return
@@ -163,109 +180,149 @@ class GlassBackdrop(private val bg: BackgroundView) : Choreographer.FrameCallbac
         Choreographer.getInstance().removeFrameCallback(this)
     }
 
-    /** Pozitia fundalului in fereastra (coordonatele copiei sunt relative la el). */
-    fun origin(out: IntArray) {
-        bg.getLocationInWindow(bgLoc)
-        out[0] = bgLoc[0]
-        out[1] = bgLoc[1]
-    }
-
     override fun doFrame(frameTimeNanos: Long) {
         if (!running) return
         frame++
-        if (frame % 2 == 0) {
-            try {
-                capture()
-                onUpdated?.invoke()
-            } catch (t: Throwable) {
-                // o copie ratata nu trebuie sa opreasca launcher-ul
+        try {
+            val list = ArrayList<GlassOp>()
+            copyLayers.clear()
+            for (layer in bg.layersForGlass() + extraLayers) {
+                val base = Matrix()
+                (layer.parent as? View)?.let {
+                    it.getLocationInWindow(loc)
+                    base.setTranslate(loc[0].toFloat(), loc[1].toFloat())
+                }
+                collect(layer, base, 1f, list)
             }
+            ops = list
+            var changed = false
+            val sig = signature(list)
+            val moved = sig != lastSig
+            if (moved) {
+                lastSig = sig
+                changed = true
+            }
+            if (copyLayers.isNotEmpty()) {
+                // copia se reface doar cand video/aurora chiar se misca (sau s-a mutat ceva)
+                val animated = copyLayers.any { (v, _) ->
+                    v is android.view.TextureView || (v as? AuroraView)?.running == true
+                }
+                if ((copy == null || moved || (animated && frame % 2 == 0)) && captureCopy()) changed = true
+            }
+            // nimic nu se misca in spate: sticla nu se redeseneaza deloc
+            if (changed) onUpdated?.invoke()
+        } catch (t: Throwable) {
+            // o greseala aici nu trebuie sa opreasca launcher-ul
         }
         Choreographer.getInstance().postFrameCallback(this)
     }
 
-    private fun capture() {
-        val w = bg.width
-        val h = bg.height
-        if (w <= 0 || h <= 0) return
+    private fun signature(list: List<GlassOp>): Long {
+        var h = list.size.toLong()
+        for (op in list) {
+            h = h * 31 + System.identityHashCode(op.bitmap ?: op.drawable)
+            h = h * 31 + (op.alpha * 1000f).toInt()
+            op.matrix.getValues(values)
+            for (v in values) h = h * 31 + (v * 64f).toInt()
+        }
+        return h
+    }
+
+    /** Parcurge stratul ca la desenare (ordinea copiilor dupa Z), fara sa apeleze View.draw(). */
+    private fun collect(v: View, parentM: Matrix, parentA: Float, out: MutableList<GlassOp>) {
+        if (v.visibility != View.VISIBLE) return
+        val a = parentA * v.alpha
+        if (a <= 0.01f) return
+        val m = Matrix(parentM)
+        m.preTranslate(v.left.toFloat(), v.top.toFloat())
+        if (!v.matrix.isIdentity) m.preConcat(v.matrix)
+        when (v) {
+            is AuroraView, is android.view.TextureView -> {
+                copyLayers.add(Pair(v, m))
+                if (out.lastOrNull()?.isCopy != true) out.add(GlassOp(null, null, Matrix(), 1f))
+            }
+            is android.widget.TextView -> {} // textul nu conteaza pentru refractie
+            else -> {
+                v.background?.let { addDrawable(it, m, a, out) }
+                if (v is android.widget.ImageView) {
+                    val d = v.drawable
+                    if (d != null && !d.bounds.isEmpty) {
+                        val dm = Matrix(m)
+                        dm.preTranslate(v.paddingLeft.toFloat(), v.paddingTop.toFloat())
+                        dm.preConcat(v.imageMatrix)
+                        addDrawable(d, dm, a, out)
+                    }
+                } else if (v is android.view.ViewGroup) {
+                    val kids = ArrayList<View>(v.childCount)
+                    for (i in 0 until v.childCount) kids.add(v.getChildAt(i))
+                    kids.sortBy { it.z } // la fel ca la desenare: Z mai mare = deasupra
+                    for (k in kids) collect(k, m, a, out)
+                }
+            }
+        }
+    }
+
+    private fun addDrawable(d: Drawable, m: Matrix, a: Float, out: MutableList<GlassOp>) {
+        val b = d.bounds
+        if (b.isEmpty) return
+        val bmp = (d as? android.graphics.drawable.BitmapDrawable)?.bitmap
+        if (bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
+            val bm = Matrix(m)
+            bm.preTranslate(b.left.toFloat(), b.top.toFloat())
+            bm.preScale(b.width().toFloat() / bmp.width, b.height().toFloat() / bmp.height)
+            out.add(GlassOp(bmp, null, bm, a))
+        } else {
+            out.add(GlassOp(null, d, m, a))
+        }
+    }
+
+    /** Copia mica, doar pentru video si aurora (nu sunt imagini pe care sa le citim direct). */
+    private fun captureCopy(): Boolean {
+        val root = bg.rootView
+        val w = root.width
+        val h = root.height
+        if (w <= 0 || h <= 0) return false
+        // video inca nepregatit: pastram copia veche, altfel sticla clipeste negru
+        for ((v, _) in copyLayers) if (v is android.view.TextureView && !v.isAvailable) return false
         val bw = max(1, w / DOWNSCALE)
         val bh = max(1, h / DOWNSCALE)
-        var b = bitmap
+        var b = copy
         if (b == null || b.width != bw || b.height != bh) {
             b = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
-            bitmap = b
-            canvas = Canvas(b)
+            copy = b
+            copyCanvas = Canvas(b)
         }
-        // video inca nepregatit: pastram copia veche, altfel sticla clipeste negru
-        val layers = bg.layersForGlass() + extraLayers
-        for (l in layers) {
-            if (l is android.view.TextureView && l.alpha > 0.01f && l.visibility == View.VISIBLE && !l.isAvailable) return
-        }
-        scale = bw.toFloat() / w
-        val c = canvas ?: return
+        val s = bw.toFloat() / w
+        copyMatrix.setScale(1f / s, 1f / s)
+        val c = copyCanvas ?: return false
         c.drawColor(Color.BLACK, PorterDuff.Mode.SRC)
-        for (layer in layers) {
-            if (layer.alpha <= 0.01f || layer.visibility != View.VISIBLE) continue
-            if (layer is android.view.TextureView) {
+        for ((v, m) in copyLayers) {
+            val saved = c.save()
+            c.scale(s, s)
+            c.concat(m)
+            val alpha = (v.alpha * 255f).roundToInt()
+            if (v is android.view.TextureView) {
                 var f = videoFrame
                 if (f == null || f.width != bw || f.height != bh) {
                     f = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
                     videoFrame = f
                 }
-                if (!layer.isAvailable) continue
-                layer.getBitmap(f)
-                videoPaint.alpha = (layer.alpha * 255f).roundToInt()
+                v.getBitmap(f)
+                videoPaint.alpha = alpha
                 // getBitmap() da cadrul fara decupajul (setTransform) folosit pe ecran: il aplicam aici
-                c.save()
-                c.scale(scale, scale)
-                c.concat(layer.getTransform(null))
-                videoDst.set(0f, 0f, w.toFloat(), h.toFloat())
+                c.concat(v.getTransform(null))
+                videoDst.set(0f, 0f, v.width.toFloat(), v.height.toFloat())
                 c.drawBitmap(f, null, videoDst, videoPaint)
-                c.restore()
-                continue
-            }
-            c.save()
-            c.scale(scale, scale)
-            drawForGlass(c, layer)
-            c.restore()
-        }
-        version++
-    }
-
-    /**
-     * Copiaza un strat FARA sa apeleze View.draw() pe vederile de pe ecran: desenarea lor pe un
-     * canvas software le reseta starea interna, iar ecranul afisa uneori o versiune veche/goala
-     * (clipire in negru cand sosea o imagine noua). Citim doar fundalurile si imaginile lor.
-     */
-    private fun drawForGlass(c: Canvas, v: View) {
-        if (v.visibility != View.VISIBLE || v.alpha <= 0.01f) return
-        val saved = c.save()
-        c.translate(v.left.toFloat(), v.top.toFloat())
-        c.concat(v.matrix)
-        if (v.alpha < 0.99f) {
-            c.saveLayerAlpha(0f, 0f, v.width.toFloat(), v.height.toFloat(), (v.alpha * 255f).roundToInt())
-        }
-        when (v) {
-            is AuroraView -> v.draw(c) // se redeseneaza oricum la fiecare cadru
-            is android.widget.TextView -> {} // textul nu conteaza pentru refractie
-            else -> {
-                v.background?.let { if (!it.bounds.isEmpty) it.draw(c) }
-                if (v is android.widget.ImageView) {
-                    val d = v.drawable
-                    if (d != null && !d.bounds.isEmpty) {
-                        c.save()
-                        c.clipRect(v.paddingLeft, v.paddingTop, v.width - v.paddingRight, v.height - v.paddingBottom)
-                        c.translate(v.paddingLeft.toFloat(), v.paddingTop.toFloat())
-                        c.concat(v.imageMatrix)
-                        d.draw(c)
-                        c.restore()
-                    }
-                } else if (v is android.view.ViewGroup) {
-                    for (i in 0 until v.childCount) drawForGlass(c, v.getChildAt(i))
+            } else {
+                if (alpha < 252) {
+                    layerPaint.alpha = alpha
+                    c.saveLayer(0f, 0f, v.width.toFloat(), v.height.toFloat(), layerPaint)
                 }
+                v.draw(c) // aurora se redeseneaza oricum la fiecare cadru
             }
+            c.restoreToCount(saved)
         }
-        c.restoreToCount(saved)
+        return true
     }
 }
 
@@ -314,12 +371,6 @@ class LiquidGlassPainter(private val density: Float) {
     private var meshKey = ""
 
     private val glass = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val channel = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-        xfermode = PorterDuffXfermode(PorterDuff.Mode.ADD)
-    }
-    private val keepR = ColorMatrixColorFilter(ColorMatrix(floatArrayOf(1f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 1f, 0f)))
-    private val keepG = ColorMatrixColorFilter(ColorMatrix(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 1f, 0f)))
-    private val keepB = ColorMatrixColorFilter(ColorMatrix(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f)))
     private val fadeMask = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
     }
@@ -331,11 +382,8 @@ class LiquidGlassPainter(private val density: Float) {
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val ringRect = RectF()
     private val clip = Path()
-    private var shader: BitmapShader? = null
-    private var shaderBitmap: Bitmap? = null
     private var highlight: Bitmap? = null
     private var highlightKey = ""
-    private val shaderMatrix = android.graphics.Matrix()
 
     /**
      * rect: unde se deseneaza, in coordonatele canvas-ului.
@@ -360,53 +408,57 @@ class LiquidGlassPainter(private val density: Float) {
         clip.reset()
         clip.addRoundRect(rect, r, r, Path.Direction.CW)
 
-        val snap = if (p.refract) backdrop?.bitmap else null
-        val canRefract = snap != null && Build.VERSION.SDK_INT >= 29
-        if (canRefract && snap != null) {
+        val ops = if (p.refract) backdrop?.ops else null
+        val canRefract = !ops.isNullOrEmpty() && Build.VERSION.SDK_INT >= 29
+        if (canRefract && ops != null) {
             buildMesh(w, h, r, p)
-            if (shaderBitmap !== snap) {
-                shader = BitmapShader(snap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-                shaderBitmap = snap
-            }
-            val origin = IntArray(2)
-            backdrop!!.origin(origin)
-            val s = backdrop.scale
             val refr = p.refraction * density
+            fillVerts(rect, w, h)
+            fillTexs(refr, screenX, screenY, screenScale, rect)
 
-            // Refractia se vede pe banda de la margine si se stinge lin spre centru (culori pe
-            // varfuri, care moduleaza shader-ul). In centru sticla e transparenta si se vede fundalul
-            // real, clar si fara intarziere; trecerea treptata nu lasa nicio linie/dreptunghi vizibil.
+            // Refractia pe banda de la margine, care se stinge lin spre centru; in centru sticla
+            // e transparenta. Straturile din spate se compun intr-un strat separat, apoi trecerea
+            // spre centru se aplica o singura data (fara margini inchise la culoare).
             c.save()
             c.clipPath(clip)
-            // 1. fundalul refractat pe margine
-            fillVerts(rect, w, h)
-            // franja de culoare doar pe placa selectata (3 treceri + strat separat sunt scumpe)
-            val chroma = p.chroma * focus
-            if (chroma > 0.01f) {
-                // franja de culoare: albastrul se indoaie mai mult decat rosul
-                val layer = c.saveLayer(rect, null)
-                c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-                val ch = chroma
-                drawPass(c, keepR, refr, screenX, screenY, screenScale, origin, s, rect)
-                drawPass(c, keepG, refr * (1f + ch * 0.5f), screenX, screenY, screenScale, origin, s, rect)
-                drawPass(c, keepB, refr * (1f + ch), screenX, screenY, screenScale, origin, s, rect)
-                // trecerea spre centru se aplica O SINGURA DATA, dupa ce canalele s-au adunat
-                // (aplicata pe fiecare canal, alfa se aduna de 3 ori si culorile ieseau inchise:
-                // un dreptunghi cu margini negre pe placa selectata)
-                c.drawVertices(
-                    Canvas.VertexMode.TRIANGLES, verts.size, verts, 0, null, 0,
-                    fade, 0, indices, 0, indices.size, fadeMask
-                )
-                c.restoreToCount(layer)
-            } else {
-                fillTexs(refr, screenX, screenY, screenScale, origin, s, rect)
-                glass.shader = shader
-                glass.colorFilter = null
-                c.drawVertices(
-                    Canvas.VertexMode.TRIANGLES, verts.size, verts, 0, texs, 0,
-                    fade, 0, indices, 0, indices.size, glass
-                )
+            val layer = c.saveLayer(rect, null)
+            for (op in ops) {
+                val bmp = if (op.isCopy) backdrop!!.copy else op.bitmap
+                if (bmp != null) {
+                    if (bmp.isRecycled) continue
+                    val sh = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+                    sh.setLocalMatrix(if (op.isCopy) backdrop!!.copyMatrix else op.matrix)
+                    glass.shader = sh
+                    glass.alpha = (op.alpha * 255f).roundToInt().coerceIn(0, 255)
+                    // texs sunt in coordonatele ferestrei; shader-ul duce imaginea acolo
+                    c.drawVertices(
+                        Canvas.VertexMode.TRIANGLES, verts.size, verts, 0, texs, 0,
+                        null, 0, indices, 0, indices.size, glass
+                    )
+                } else {
+                    val d = op.drawable ?: continue
+                    val saved = c.save()
+                    // din fereastra in coordonatele canvas-ului placii
+                    c.translate(rect.left, rect.top)
+                    c.scale(1f / screenScale, 1f / screenScale)
+                    c.translate(-screenX, -screenY)
+                    c.concat(op.matrix)
+                    if (op.alpha < 0.99f) {
+                        val b = d.bounds
+                        c.saveLayerAlpha(
+                            b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(),
+                            (op.alpha * 255f).roundToInt()
+                        )
+                    }
+                    d.draw(c)
+                    c.restoreToCount(saved)
+                }
             }
+            c.drawVertices(
+                Canvas.VertexMode.TRIANGLES, verts.size, verts, 0, null, 0,
+                fade, 0, indices, 0, indices.size, fadeMask
+            )
+            c.restoreToCount(layer)
             c.restore()
         } else if (p.refract) {
             // fara copie a fundalului (sau Android vechi): sticla fumurie simpla
@@ -452,19 +504,6 @@ class LiquidGlassPainter(private val density: Float) {
         }
     }
 
-    private fun drawPass(
-        c: Canvas, filter: ColorFilter, refr: Float, sx: Float, sy: Float, ss: Float,
-        origin: IntArray, s: Float, rect: RectF
-    ) {
-        fillTexs(refr, sx, sy, ss, origin, s, rect)
-        channel.shader = shader
-        channel.colorFilter = filter
-        c.drawVertices(
-            Canvas.VertexMode.TRIANGLES, verts.size, verts, 0, texs, 0,
-            null, 0, indices, 0, indices.size, channel
-        )
-    }
-
     /** Grila densa langa margine (acolo se indoaie lumina), rara in centru. */
     private fun gridPos(t: Float): Float = (0.5f - 0.5f * cos(PI.toFloat() * t))
 
@@ -505,12 +544,13 @@ class LiquidGlassPainter(private val density: Float) {
         }
     }
 
-    private fun fillTexs(refr: Float, sx: Float, sy: Float, ss: Float, origin: IntArray, s: Float, rect: RectF) {
+    /** Unde citeste fiecare varf, in coordonatele ferestrei (cu deplasarea refractiei). */
+    private fun fillTexs(refr: Float, sx: Float, sy: Float, ss: Float, rect: RectF) {
         for (k in 0 until verts.size step 2) {
             val lx = verts[k] - rect.left + offs[k] * refr
             val ly = verts[k + 1] - rect.top + offs[k + 1] * refr
-            texs[k] = (sx + lx * ss - origin[0]) * s
-            texs[k + 1] = (sy + ly * ss - origin[1]) * s
+            texs[k] = sx + lx * ss
+            texs[k + 1] = sy + ly * ss
         }
     }
 }
