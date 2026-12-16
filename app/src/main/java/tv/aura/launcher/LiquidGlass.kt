@@ -226,16 +226,46 @@ class GlassBackdrop(private val bg: BackgroundView) : Choreographer.FrameCallbac
             }
             c.save()
             c.scale(scale, scale)
-            c.translate(layer.left.toFloat(), layer.top.toFloat())
-            c.concat(layer.matrix)
-            if (layer.alpha < 0.99f) {
-                c.saveLayerAlpha(0f, 0f, layer.width.toFloat(), layer.height.toFloat(), (layer.alpha * 255f).roundToInt())
-            }
-            layer.draw(c)
+            drawForGlass(c, layer)
             c.restore()
-            if (layer.alpha < 0.99f) c.restore()
         }
         version++
+    }
+
+    /**
+     * Copiaza un strat FARA sa apeleze View.draw() pe vederile de pe ecran: desenarea lor pe un
+     * canvas software le reseta starea interna, iar ecranul afisa uneori o versiune veche/goala
+     * (clipire in negru cand sosea o imagine noua). Citim doar fundalurile si imaginile lor.
+     */
+    private fun drawForGlass(c: Canvas, v: View) {
+        if (v.visibility != View.VISIBLE || v.alpha <= 0.01f) return
+        val saved = c.save()
+        c.translate(v.left.toFloat(), v.top.toFloat())
+        c.concat(v.matrix)
+        if (v.alpha < 0.99f) {
+            c.saveLayerAlpha(0f, 0f, v.width.toFloat(), v.height.toFloat(), (v.alpha * 255f).roundToInt())
+        }
+        when (v) {
+            is AuroraView -> v.draw(c) // se redeseneaza oricum la fiecare cadru
+            is android.widget.TextView -> {} // textul nu conteaza pentru refractie
+            else -> {
+                v.background?.let { if (!it.bounds.isEmpty) it.draw(c) }
+                if (v is android.widget.ImageView) {
+                    val d = v.drawable
+                    if (d != null && !d.bounds.isEmpty) {
+                        c.save()
+                        c.clipRect(v.paddingLeft, v.paddingTop, v.width - v.paddingRight, v.height - v.paddingBottom)
+                        c.translate(v.paddingLeft.toFloat(), v.paddingTop.toFloat())
+                        c.concat(v.imageMatrix)
+                        d.draw(c)
+                        c.restore()
+                    }
+                } else if (v is android.view.ViewGroup) {
+                    for (i in 0 until v.childCount) drawForGlass(c, v.getChildAt(i))
+                }
+            }
+        }
+        c.restoreToCount(saved)
     }
 }
 

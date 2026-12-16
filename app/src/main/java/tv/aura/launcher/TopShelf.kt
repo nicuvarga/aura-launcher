@@ -453,7 +453,11 @@ object ShelfImages {
 
     private val pool = Executors.newFixedThreadPool(3)
     private val main = Handler(Looper.getMainLooper())
-    private val cache = object : LruCache<String, Bitmap>(48 * 1024 * 1024) {
+    // destul de mare cat imaginile mari (fundalurile titlurilor) sa nu le scoata pe ale cardurilor:
+    // un card scos din cache se descarca din nou si sta gol (negru) pana soseste
+    private val cache = object : LruCache<String, Bitmap>(
+        (Runtime.getRuntime().maxMemory() / 4).coerceIn(48L * 1024 * 1024, 160L * 1024 * 1024).toInt()
+    ) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
@@ -463,6 +467,11 @@ object ShelfImages {
      */
     fun load(url: String, maxW: Int, target: ImageView, onReady: ((Boolean) -> Unit)? = null) {
         val key = "$url@$maxW"
+        // aceeasi imagine e deja afisata (ex. la reafisarea listei): nu o stergem si nu o reincarcam
+        if (target.tag == key && target.drawable != null) {
+            onReady?.invoke(true)
+            return
+        }
         target.tag = key
         cache.get(key)?.let {
             target.setImageBitmap(it)
