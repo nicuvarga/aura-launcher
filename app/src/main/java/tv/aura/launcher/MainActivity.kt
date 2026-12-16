@@ -64,6 +64,7 @@ class MainActivity : Activity() {
         const val SETTINGS_ID = "aura.settings"
         const val WALLPAPER_ID = "aura.wallpaper"
         const val ALARM_ID = "aura.alarm"
+        const val UPDATE_ID = "aura.update"
         const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
         val DEFAULT_FAVS = listOf(
@@ -180,6 +181,11 @@ class MainActivity : Activity() {
         bg.reload(wallpaperDir(), prefs.getString("bg", "auto") ?: "auto")
         bg.start()
         backdrop.start()
+        Updater.checkQuietly(this) { r ->
+            Toast.makeText(
+                this, "Actualizare disponibilă: build ${r.build}. Deschide „Actualizare” din aplicații.", Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     override fun onStop() {
@@ -362,6 +368,9 @@ class MainActivity : Activity() {
         map[ALARM_ID] = AppEntry(
             ALARM_ID, "Alarmă", Intent(), getDrawable(android.R.drawable.ic_lock_idle_alarm), false, true
         )
+        map[UPDATE_ID] = AppEntry(
+            UPDATE_ID, "Actualizare", Intent(), getDrawable(android.R.drawable.stat_sys_download), false, true
+        )
         for (e in map.values) {
             val icon: Drawable? = if (e.synthetic) e.art else try {
                 pm.getApplicationIcon(e.pkg)
@@ -457,6 +466,54 @@ class MainActivity : Activity() {
             }
     }
 
+    private fun showUpdateDialog() {
+        val mine = Updater.installedBuild(this)
+        Toast.makeText(this, "Caut actualizări…", Toast.LENGTH_SHORT).show()
+        Updater.check { r ->
+            if (isFinishing) return@check
+            if (r == null) {
+                openMenu("Build instalat: $mine · nu pot verifica (internet?)", listOf("Încearcă din nou", "Închide")) {
+                    if (it == 0) showUpdateDialog()
+                }
+                return@check
+            }
+            if (r.build <= mine) {
+                openMenu("Ai ultima versiune (build $mine)", listOf("Reinstalează build ${r.build}", "Închide")) {
+                    if (it == 0) startUpdate(r)
+                }
+                return@check
+            }
+            openMenu("Build nou: ${r.build} (instalat: $mine)", listOf("Descarcă și instalează", "Mai târziu")) {
+                if (it == 0) startUpdate(r)
+            }
+        }
+    }
+
+    private fun startUpdate(r: Updater.Release) {
+        if (!Updater.canInstall(this)) {
+            Toast.makeText(
+                this, "Permite instalarea pentru Aura, apoi deschide din nou „Actualizare”.", Toast.LENGTH_LONG
+            ).show()
+            Updater.openInstallPermission(this)
+            return
+        }
+        val toast = Toast.makeText(this, "Descarc build ${r.build}…", Toast.LENGTH_SHORT)
+        toast.show()
+        var shown = 0
+        Updater.downloadAndInstall(this, r, { p ->
+            if (p >= shown + 25 && p < 100) {
+                shown = p - p % 25
+                Toast.makeText(this, "Descarc build ${r.build}: $shown%", Toast.LENGTH_SHORT).show()
+            }
+        }) { err ->
+            if (err != null) {
+                Toast.makeText(this, "Actualizarea a eșuat: $err", Toast.LENGTH_LONG).show()
+            } else {
+                Toast.makeText(this, "Gata. Confirmă instalarea pe ecran.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     private fun showAlarmDialog() {
         val times = intArrayOf(360, 390, 420, 450, 480, 540)
         val names = ArrayList<String>()
@@ -497,6 +554,10 @@ class MainActivity : Activity() {
         }
         if (app.pkg == ALARM_ID) {
             showAlarmDialog()
+            return
+        }
+        if (app.pkg == UPDATE_ID) {
+            showUpdateDialog()
             return
         }
         try {
