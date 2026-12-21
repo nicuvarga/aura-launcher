@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ro"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src https://backend.tubyland.ro; form-action 'none'; base-uri 'none'">
+<title>Încasări Tuby azi</title>
+<style>
+:root{color-scheme:light dark;--bg:#f3f4f6;--card:#fff;--text:#16181d;--muted:#5d6470;--line:#dfe2e7;--accent:#1459c7;--err:#b3261e}
+@media(prefers-color-scheme:dark){:root{--bg:#111317;--card:#1c1f25;--text:#f1f2f4;--muted:#a5abb6;--line:#343942;--accent:#2f72e0;--err:#ff9a92}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--text);font:17px/1.45 -apple-system,system-ui,sans-serif}
+main{max-width:460px;margin:auto;padding:28px 16px 48px}
+h1{font-size:24px;margin:0 0 18px}h2{font-size:18px;margin:0 0 8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:12px}
+label{display:block;font-weight:600;margin-bottom:14px}
+input{display:block;width:100%;margin-top:6px;padding:13px;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:10px}
+button{width:100%;min-height:50px;font:inherit;font-weight:600;border-radius:10px;border:0;background:var(--accent);color:#fff}
+button.alt{background:none;color:var(--text);border:1px solid var(--line);margin-top:10px}
+button:disabled{opacity:.55}
+.big{font-size:42px;font-weight:700;line-height:1.15;font-variant-numeric:tabular-nums}
+.row{display:flex;justify-content:space-between;gap:12px;padding:4px 0;font-variant-numeric:tabular-nums}
+.muted{color:var(--muted);font-size:15px}#msg{min-height:26px;margin:12px 0}#msg.err{color:var(--err)}
+</style></head><body><main>
+<h1>Încasări Tuby azi</h1>
+<form id="f" class="card">
+<label>Email Tuby<input id="u" type="email" autocomplete="username" autocapitalize="none" required></label>
+<label>Parolă<input id="p" type="password" autocomplete="current-password" required></label>
+<button id="go">Arată încasările</button>
+</form>
+<p id="msg" role="status"></p>
+<div id="out"></div>
+<div id="act" hidden><button id="again" type="button">Actualizează</button><button id="bye" type="button" class="alt">Ieși din cont</button></div>
+</main><script>
+(function(){
+var API='https://backend.tubyland.ro/api/',KEY='tuby_incasari_jwt',$=function(i){return document.getElementById(i)},jwt=null;
+var mem={get:function(){try{return localStorage.getItem(KEY)}catch(e){return null}},set:function(v){try{v?localStorage.setItem(KEY,v):localStorage.removeItem(KEY)}catch(e){}}};
+function msg(t,e){$('msg').textContent=t||'';$('msg').className=e?'err':'muted'}
+function show(logged){$('f').hidden=logged;$('act').hidden=!logged}
+function lei(x){return x.toLocaleString('ro-RO',{maximumFractionDigits:2})+' lei'}
+function el(tag,cls,txt){var n=document.createElement(tag);if(cls)n.className=cls;if(txt!=null)n.textContent=txt;return n}
+async function post(path,body){
+ var h={'Content-Type':'application/json'};if(jwt)h.Authorization='Bearer '+jwt;var r;
+ try{r=await fetch(API+path,{method:'POST',headers:h,body:JSON.stringify(body)})}catch(e){throw new Error('Nu mă pot conecta la Tuby. Verifică internetul sau deschide pagina în Safari.')}
+ var d=await r.json().catch(function(){return null});return{s:r.status,d:d}}
+async function load(){
+ var z=new Date();z.setHours(0,0,0,0);var t0=z.getTime(),seen={},page=1,pages=1,full=false;$('out').textContent='';
+ while(page<=pages){
+  if(page>80)throw new Error('Prea multe pagini de comenzi. Totalul nu ar fi complet.');
+  msg('Citesc comenzile… pagina '+page);
+  var r=await post('order/list',{page:page,location:'all'});
+  if(r.s===401||r.s===403){var e=new Error(r.s===401?'Sesiunea a expirat. Loghează-te din nou.':'Contul acesta nu are drept să vadă lista de comenzi.');e.out=true;throw e}
+  if(!r.d||r.d.status!==1||!r.d.data||!Array.isArray(r.d.data.orders))throw new Error('Tuby a răspuns neașteptat ('+r.s+').');
+  var L=r.d.data.orders;pages=Number(r.d.data.pages)||1;
+  if(page===1&&L.length>1&&Number(L[0].id)<Number(L[L.length-1].id))throw new Error('Ordinea comenzilor din Tuby s-a schimbat. Nu pot calcula sigur.');
+  L.forEach(function(o){seen[o.id]=o});
+  var dated=L.filter(function(o){return o.date_start});
+  if(dated.length&&dated.every(function(o){return Date.parse(o.date_start)<t0}))break;
+  page++}
+ var G={},sum=0,cnt=0;
+ Object.keys(seen).forEach(function(k){var o=seen[k];if(!(Date.parse(o.date_start)>=t0))return;
+  var n=o.location&&o.location.title||'Fără locație',g=G[n]=G[n]||{sum:0,fin:0,open:0,free:0,ret:0,retSum:0},v=Number(o.paid_amount)||0;cnt++;
+  if(o.returned_order){g.ret++;g.retSum+=v;return}
+  if(o.free_order){g.free++;return}
+  g.sum+=v;sum+=v;if(o.status==='finished')g.fin++;else g.open++});
+ var c=el('div','card');c.append(el('div','muted','Total încasat, toate locațiile'),el('div','big',lei(sum)),el('div','muted',cnt+' comenzi începute azi'));$('out').append(c);
+ Object.keys(G).sort(function(a,b){return G[b].sum-G[a].sum}).forEach(function(n){var g=G[n],d=el('div','card');d.append(el('h2','',n));
+  [['Încasat',lei(g.sum)],['Finalizate',g.fin],['În curs',g.open],g.free&&['Gratuite',g.free],g.ret&&['Returnate (neincluse)',g.ret+' · '+lei(g.retSum)]].forEach(function(x){if(!x)return;var w=el('div','row');w.append(el('span','muted',x[0]),el('span','',x[1]));d.append(w)});$('out').append(d)});
+ msg('Actualizat la '+new Date().toLocaleTimeString('ro-RO',{hour:'2-digit',minute:'2-digit'}))}
+async function run(){$('again').disabled=true;show(true);
+ try{await load()}catch(e){msg(e.message,true);if(e.out){jwt=null;mem.set(null);show(false)}}$('again').disabled=false}
+$('f').addEventListener('submit',async function(ev){ev.preventDefault();$('go').disabled=true;msg('Mă conectez la Tuby…');
+ try{jwt=null;var r=await post('auth/local',{identifier:$('u').value.toLowerCase().trim(),password:$('p').value});
+  if(!r.d||!r.d.jwt)throw new Error(r.s===400||r.s===401?'Email sau parolă greșită.':r.s===429?'Prea multe încercări. Așteaptă puțin.':'Tuby nu a acceptat logarea ('+r.s+').');
+  jwt=r.d.jwt;mem.set(jwt);$('p').value='';await run()}catch(e){msg(e.message,true)}$('go').disabled=false});
+$('again').onclick=run;$('bye').onclick=function(){jwt=null;mem.set(null);$('out').textContent='';show(false);msg('')};
+jwt=mem.get();if(jwt)run();
+})();
+</script></body></html>
