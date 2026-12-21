@@ -46,13 +46,35 @@ async function post(path,body){
  var h={'Content-Type':'application/json'};if(jwt)h.Authorization='Bearer '+jwt;var r;
  try{r=await fetch(API+path,{method:'POST',headers:h,body:JSON.stringify(body)})}catch(e){throw new Error('Nu mă pot conecta la Tuby. Verifică internetul sau deschide pagina în Safari.')}
  var d=await r.json().catch(function(){return null});return{s:r.status,d:d}}
+var TOP='tuby_incasari_ultima',W=15;
+// ca scriptul Tuby: comenzile se citesc una câte una după număr (order/item), doar locația Apahida (id 2)
+async function byNumber(seen,t0){
+ var n=0,denied=false,cache={};
+ async function item(id){if(id in cache)return cache[id];var r=await post('order/item',{id:id});if(++n%10===0)msg('Citesc comenzile… '+n);
+  if(r.s===401){var e=new Error('Sesiunea a expirat. Loghează-te din nou.');e.out=true;throw e}
+  if(r.s===429)throw new Error('Tuby a limitat cererile. Încearcă peste câteva minute.');
+  if(r.s===403)denied=true;
+  return cache[id]=r.d&&r.d.status===1&&r.d.data&&r.d.data.order||null}
+ async function win(a){var out=[];for(var i=0;i<W;i+=5)out=out.concat(await Promise.all([0,1,2,3,4].map(function(k){return item(a+i+k)})));return out.filter(Boolean)}
+ async function any(a){return (await win(a)).length>0}
+ var lo=39160;try{lo=Math.max(lo,Number(localStorage.getItem(TOP))||0)}catch(e){}
+ if(!await any(lo)){lo=39160;if(!await any(lo)){var x=new Error(denied?'Contul acesta nu are drept să vadă comenzile.':'Tuby nu a întors nicio comandă.');x.out=denied;throw x}}
+ var step=60;while(await any(lo+step)){lo+=step;step*=2}
+ var hi=lo+step;while(hi-lo>W){var m=(lo+hi)>>1;if(await any(m))lo=m;else hi=m}
+ function add(l){l.forEach(function(o){seen[o.id]=o})}
+ var a=lo,empty=0,l;while(empty<4){l=await win(a);add(l);empty=l.length?0:empty+1;a+=W}
+ try{localStorage.setItem(TOP,Math.max.apply(null,Object.keys(seen).map(Number))-W)}catch(e){}
+ var old=0;a=lo-W;empty=0;while(a>0&&empty<4&&old<2){l=await win(a);add(l);
+  if(l.length){empty=0;old=l.every(function(o){return when(o)<t0})?old+1:0}else empty++;a-=W;
+  if(n>6000)throw new Error('Ziua aleasă e prea veche pentru acest cont.')}
+}
 async function load(){
  var q=$('day').value.split('-').map(Number),t0=new Date(q[0],q[1]-1,q[2]).getTime(),t1=new Date(q[0],q[1]-1,q[2]+1).getTime(),old=0,read=0,seen={},page=1,pages=1,path='order/list';$('out').textContent='';
  while(page<=pages){
   if(page>80)throw new Error('Prea multe pagini de comenzi. Totalul nu ar fi complet.');
   msg('Citesc comenzile… pagina '+page);
-  var r=await post(path,path==='order/list'?{page:page,location:'all'}:{page:page});
-  if(r.s===403&&path==='order/list'){path='order/list-for-sales';r=await post(path,{page:page})}
+  var r=await post(path,{page:page,location:'all'});
+  if(r.s===403){path='item';await byNumber(seen,t0);Object.keys(seen).forEach(function(k){if(!seen[k].location||seen[k].location.id!==2)delete seen[k];else read++});break}
   if(r.s===401||r.s===403){var e=new Error(r.s===401?'Sesiunea a expirat. Loghează-te din nou.':'Contul acesta nu are drept să vadă lista de comenzi.');e.out=true;throw e}
   if(!r.d||r.d.status!==1||!r.d.data||!Array.isArray(r.d.data.orders))throw new Error('Tuby a răspuns neașteptat ('+r.s+').');
   var L=r.d.data.orders;pages=Number(r.d.data.pages)||1;
@@ -63,15 +85,15 @@ async function load(){
   page++}
  var G={},sum=0,cnt=0;
  Object.keys(seen).forEach(function(k){var o=seen[k];var w0=when(o);if(!(w0>=t0&&w0<t1))return;
-  var n=o.location&&o.location.title||(path==='order/list'?'Fără locație':'Comenzile contului tău'),g=G[n]=G[n]||{sum:0,fin:0,open:0,free:0,ret:0,retSum:0},v=Number(o.paid_amount)||0;cnt++;
+  var n=o.location&&o.location.title||(path==='item'?'Apahida':'Fără locație'),g=G[n]=G[n]||{sum:0,fin:0,open:0,openSum:0,free:0,ret:0,retSum:0},v=Number(path==='item'&&o.total!=null?o.total:o.paid_amount)||0;cnt++;
   if(o.returned_order){g.ret++;g.retSum+=v;return}
   if(o.free_order){g.free++;return}
-  g.sum+=v;sum+=v;if(o.status==='finished')g.fin++;else g.open++});
- var c=el('div','card');c.append(el('div','muted',path==='order/list'?'Total încasat, toate locațiile':'Total încasat, comenzile vizibile contului tău'),el('div','big',lei(sum)),el('div','muted',cnt+' comenzi începute în ziua aleasă'));$('out').append(c);
+  if(o.status==='finished')g.fin++;else{g.open++;g.openSum+=v;if(path==='item')return}g.sum+=v;sum+=v});
+ var c=el('div','card');c.append(el('div','muted',path==='order/list'?'Total încasat, toate locațiile':'Încasat la Apahida, comenzi finalizate'),el('div','big',lei(sum)),el('div','muted',cnt+' comenzi începute în ziua aleasă'));$('out').append(c);
  var T=Object.keys(seen).map(function(k){return when(seen[k])}).filter(Boolean);
  if(!cnt)c.append(el('div','muted',read?'Am citit '+read+' comenzi. Cea mai nouă: '+(T.length?new Date(Math.max.apply(null,T)).toLocaleString('ro-RO'):'fără dată')+'.':'Tuby nu a trimis nicio comandă pentru acest cont.'));
  Object.keys(G).sort(function(a,b){return G[b].sum-G[a].sum}).forEach(function(n){var g=G[n],d=el('div','card');d.append(el('h2','',n));
-  [['Încasat',lei(g.sum)],['Finalizate',g.fin],['În curs',g.open],g.free&&['Gratuite',g.free],g.ret&&['Returnate (neincluse)',g.ret+' · '+lei(g.retSum)]].forEach(function(x){if(!x)return;var w=el('div','row');w.append(el('span','muted',x[0]),el('span','',x[1]));d.append(w)});$('out').append(d)});
+  [['Încasat',lei(g.sum)],['Finalizate',g.fin],['În curs'+(path==='item'?' (neincluse)':''),g.open+(g.open?' · '+lei(g.openSum):'')],g.free&&['Gratuite',g.free],g.ret&&['Returnate (neincluse)',g.ret+' · '+lei(g.retSum)]].forEach(function(x){if(!x)return;var w=el('div','row');w.append(el('span','muted',x[0]),el('span','',x[1]));d.append(w)});$('out').append(d)});
  msg('Actualizat la '+new Date().toLocaleTimeString('ro-RO',{hour:'2-digit',minute:'2-digit'}))}
 async function run(){$('again').disabled=$('day').disabled=true;show(true);
  try{await load()}catch(e){msg(e.message,true);if(e.out){jwt=null;mem.set(null);show(false)}}$('again').disabled=$('day').disabled=false}
